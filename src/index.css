@@ -1,0 +1,1018 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Cinzel", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+}
+
+/* =====================================================================
+   EQUINOX — Tokens visuales por fase (Día / Noche) y estilo
+   Solo variables semánticas: nunca se usan hacks con !important.
+   ===================================================================== */
+
+:root {
+  --eq-canvas: #1a214a;
+  --eq-surface: rgba(24, 34, 74, 0.78);
+  --eq-surface-elevated: rgba(33, 46, 98, 0.94);
+  --eq-surface-soft: rgba(44, 58, 118, 0.68);
+  --eq-border: rgba(235, 208, 146, 0.36);
+  --eq-border-strong: rgba(242, 218, 158, 0.68);
+  --eq-text: #fbf8f0;
+  --eq-text-muted: #d6dcf2;
+  --eq-accent: #f0be56;
+  --eq-accent-ink: #1a1204;
+  --eq-accent-hover: #f7cf79;
+  --eq-danger: #f0607a;
+  --eq-shield: #70d2ff;
+  --eq-heal: #5de0ad;
+  --eq-card-bg: #222e61;
+  --eq-card-border: rgba(240, 212, 144, 0.48);
+  --eq-card-text: #fbf8f0;
+}
+
+.theme-day {
+  --eq-canvas: #352312;
+  --eq-surface: rgba(68, 44, 22, 0.84);
+  --eq-surface-elevated: rgba(82, 52, 24, 0.95);
+  --eq-surface-soft: rgba(102, 66, 28, 0.74);
+  --eq-border: rgba(245, 202, 108, 0.46);
+  --eq-border-strong: rgba(255, 216, 128, 0.78);
+  --eq-text: #fff8e8;
+  --eq-text-muted: #ead6af;
+  --eq-accent: #f2b438;
+  --eq-accent-ink: #201303;
+  --eq-accent-hover: #ffc859;
+  --eq-danger: #f0607a;
+  --eq-shield: #72d5ff;
+  --eq-heal: #5de0ad;
+  --eq-card-bg: #4a2f15;
+  --eq-card-border: rgba(250, 206, 104, 0.62);
+  --eq-card-text: #fff8e8;
+}
+
+.theme-classic.theme-day {
+  --eq-canvas: #efe5cf;
+  --eq-surface: rgba(252, 247, 235, 0.94);
+  --eq-surface-elevated: #fffdf7;
+  --eq-surface-soft: rgba(232, 220, 192, 0.82);
+  --eq-border: rgba(108, 74, 24, 0.32);
+  --eq-border-strong: rgba(130, 84, 18, 0.7);
+  --eq-text: #1f1911;
+  --eq-text-muted: #5c4b35;
+  --eq-accent: #9c620c;
+  --eq-accent-ink: #fffaf0;
+  --eq-accent-hover: #b87512;
+  --eq-card-bg: #fffaf0;
+  --eq-card-text: #1f1911;
+}
+
+.theme-classic.theme-night {
+  --eq-canvas: #12172f;
+  --eq-surface: rgba(24, 30, 62, 0.92);
+  --eq-surface-elevated: #1f2752;
+  --eq-surface-soft: rgba(34, 42, 82, 0.8);
+  --eq-border: rgba(148, 163, 226, 0.32);
+  --eq-border-strong: rgba(182, 194, 246, 0.65);
+  --eq-accent: #9db0ff;
+  --eq-accent-ink: #0f1530;
+  --eq-accent-hover: #b8c6ff;
+  --eq-card-bg: #202854;
+}
+
+/* Personalidad cromática por fase (0 Amanecer, 1 Crepúsculo, 2 Mediodía, 3 Eclipse) */
+.phase-0 {
+  --eq-ornate-accent: rgba(245, 190, 92, 0.72);
+  --eq-ornate-glow: rgba(245, 174, 66, 0.24);
+}
+.phase-1 {
+  --eq-ornate-accent: rgba(192, 148, 255, 0.74);
+  --eq-ornate-glow: rgba(154, 102, 245, 0.26);
+}
+.phase-2 {
+  --eq-ornate-accent: rgba(110, 231, 183, 0.72);
+  --eq-ornate-glow: rgba(52, 211, 153, 0.22);
+}
+.phase-3 {
+  --eq-ornate-accent: rgba(147, 197, 253, 0.78);
+  --eq-ornate-glow: rgba(96, 165, 250, 0.28);
+}
+
+@layer components {
+  /* Adorno sutil en esquinas y filigrana para paneles exteriores */
+  .eq-ornate-frame {
+    position: relative;
+    border-color: var(--eq-ornate-accent, var(--eq-border-strong));
+    background-image:
+      linear-gradient(135deg, var(--eq-ornate-glow, rgba(240, 190, 86, 0.14)) 0%, transparent 32%),
+      linear-gradient(315deg, var(--eq-ornate-glow, rgba(240, 190, 86, 0.14)) 0%, transparent 32%);
+  }
+
+  .eq-ornate-frame::before,
+  .eq-ornate-frame::after {
+    content: '';
+    position: absolute;
+    width: 14px;
+    height: 14px;
+    pointer-events: none;
+    border-color: var(--eq-ornate-accent, rgba(245, 208, 128, 0.85));
+    border-style: solid;
+    box-sizing: border-box;
+  }
+
+  .eq-ornate-frame::before {
+    top: -1px;
+    left: -1px;
+    border-width: 2px 0 0 2px;
+    border-top-left-radius: inherit;
+  }
+
+  .eq-ornate-frame::after {
+    bottom: -1px;
+    right: -1px;
+    border-width: 0 2px 2px 0;
+    border-bottom-right-radius: inherit;
+  }
+
+  .eq-board-panel.eq-ornate-frame::before {
+    top: -2px;
+    left: -2px;
+  }
+
+  .eq-board-panel.eq-ornate-frame::after {
+    bottom: -2px;
+    right: -2px;
+  }
+
+  .eq-ornate-header {
+    border-bottom: 1.5px solid var(--eq-ornate-accent, var(--eq-border-strong));
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.35), 0 1px 0 var(--eq-ornate-glow, rgba(240, 190, 86, 0.2));
+  }
+
+  .eq-ornate-header::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    bottom: -3px;
+    width: 48%;
+    max-width: 420px;
+    height: 2px;
+    transform: translateX(-50%);
+    background: linear-gradient(90deg, transparent, var(--eq-ornate-accent, #f0be56), transparent);
+    pointer-events: none;
+  }
+
+  .eq-celestial-divider {
+    display: inline-block;
+    width: 4px;
+    height: 4px;
+    transform: rotate(45deg);
+    background: var(--eq-ornate-accent, var(--eq-accent));
+    opacity: 0.85;
+  }
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--eq-canvas);
+    color: var(--eq-text);
+    -webkit-font-smoothing: antialiased;
+    font-feature-settings: "tnum" on;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Scrollbar discreta */
+.eq-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.eq-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.eq-scroll::-webkit-scrollbar-thumb {
+  background: var(--eq-border-strong);
+  border-radius: 999px;
+}
+
+/* Animaciones compositor-only (transform, opacity) */
+@keyframes eq-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(-22px) scale(0.84);
+  }
+  65% {
+    opacity: 1;
+    transform: translateY(3px) scale(1.05);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes eq-attack-up {
+  0% { transform: translateY(0) scale(1); }
+  40% { transform: translateY(-18px) scale(1.1); }
+  100% { transform: translateY(0) scale(1); }
+}
+
+@keyframes eq-attack-down {
+  0% { transform: translateY(0) scale(1); }
+  40% { transform: translateY(18px) scale(1.1); }
+  100% { transform: translateY(0) scale(1); }
+}
+
+@keyframes eq-hit {
+  0%, 100% { transform: translateX(0); }
+  18%, 54% { transform: translateX(-6px) rotate(-2deg); }
+  36%, 72% { transform: translateX(6px) rotate(2deg); }
+}
+
+@keyframes eq-buff {
+  0% { transform: scale(1); filter: brightness(1); }
+  35% { transform: scale(1.1); filter: brightness(1.3); }
+  100% { transform: scale(1); filter: brightness(1); }
+}
+
+@keyframes eq-cover {
+  0% { transform: translateY(14px) translateX(-10px) scale(0.92); opacity: 0.7; }
+  65% { transform: translateY(-4px) translateX(2px) scale(1.06); opacity: 1; }
+  100% { transform: translateY(0) translateX(0) scale(1); opacity: 1; }
+}
+
+/* Cambio de estadística más lento y legible (2.4s) */
+@keyframes eq-float-dmg {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.86);
+  }
+  14% {
+    opacity: 1;
+    transform: translateY(0) scale(1.1);
+  }
+  56% {
+    opacity: 1;
+    transform: translateY(-14px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-34px) scale(0.96);
+  }
+}
+
+@keyframes eq-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes eq-clock-fade {
+  0% { opacity: 0; transform: scale(0.88); }
+  12% { opacity: 1; transform: scale(1); }
+  84% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.05); }
+}
+
+@keyframes eq-clock-sweep {
+  0% { transform: rotate(var(--eq-clock-from, 0deg)); }
+  20% { transform: rotate(var(--eq-clock-from, 0deg)); }
+  76% { transform: rotate(var(--eq-clock-to, 120deg)); }
+  100% { transform: rotate(var(--eq-clock-to, 120deg)); }
+}
+
+@keyframes eq-equinox-radiance {
+  0% { opacity: 0; }
+  10% { opacity: 1; }
+  34% { opacity: 0.96; }
+  58% { opacity: 1; }
+  82% { opacity: 0.92; }
+  100% { opacity: 0; }
+}
+
+@keyframes eq-astral-ring {
+  0% { opacity: 0.95; transform: scale(0.32) rotate(0deg); }
+  65% { opacity: 0.72; }
+  100% { opacity: 0; transform: scale(8.5) rotate(90deg); }
+}
+
+@keyframes eq-astrolabe-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes eq-zamarreo {
+  0% { transform: translate(0, 0) rotate(0deg) scale(1); filter: brightness(1); }
+  14% { transform: translate(-11px, -3px) rotate(-6deg) scale(1.06); filter: brightness(1.65); }
+  28% { transform: translate(11px, 3px) rotate(6deg) scale(0.96); filter: brightness(1.35); }
+  44% { transform: translate(-9px, 2px) rotate(-4.5deg) scale(1.04); filter: brightness(1.22); }
+  60% { transform: translate(8px, -2px) rotate(3.5deg) scale(0.98); filter: brightness(1.1); }
+  76% { transform: translate(-4px, 1px) rotate(-2deg) scale(1.01); filter: brightness(1); }
+  90% { transform: translate(2px, -1px) rotate(1deg) scale(1); }
+  100% { transform: translate(0, 0) rotate(0deg) scale(1); filter: brightness(1); }
+}
+
+@keyframes eq-direct-hit {
+  0% {
+    opacity: 0.95;
+    transform: translate(-50%, -50%) translate(0px, 0px) scale(1) rotate(0deg);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(-50%, -50%) translate(calc(var(--eq-lunge-x, 0px) * -0.14), calc(var(--eq-lunge-y, 0px) * -0.14)) scale(1.08) rotate(-4deg);
+  }
+  52% {
+    opacity: 1;
+    transform: translate(-50%, -50%) translate(var(--eq-lunge-x, 0px), var(--eq-lunge-y, 0px)) scale(1.24) rotate(5deg);
+  }
+  66% {
+    opacity: 1;
+    transform: translate(-50%, -50%) translate(calc(var(--eq-lunge-x, 0px) * 0.92), calc(var(--eq-lunge-y, 0px) * 0.92)) scale(1.08) rotate(-2deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) translate(calc(var(--eq-lunge-x, 0px) * 0.25), calc(var(--eq-lunge-y, 0px) * 0.25)) scale(0.86) rotate(0deg);
+  }
+}
+
+@keyframes eq-impact-burst {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.25); }
+  25% { opacity: 1; transform: translate(-50%, -50%) scale(1.18); }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(2.15); }
+}
+
+@keyframes eq-star-twinkle {
+  0%, 100% { opacity: 0.42; }
+  50% { opacity: 0.88; }
+}
+
+.eq-anim-enter {
+  animation: eq-enter 380ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.eq-anim-attack-up {
+  animation: eq-attack-up 420ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.eq-anim-attack-down {
+  animation: eq-attack-down 420ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.eq-anim-hit {
+  animation: eq-hit 420ms ease-out;
+}
+
+.eq-anim-zamarreo {
+  animation: eq-zamarreo 640ms cubic-bezier(0.25, 0.8, 0.25, 1) !important;
+  z-index: 35 !important;
+}
+
+.eq-direct-hit-ghost {
+  animation: eq-direct-hit 560ms cubic-bezier(0.22, 0.9, 0.32, 1) forwards;
+}
+
+.eq-impact-burst {
+  animation: eq-impact-burst 480ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.eq-astrolabe-spin {
+  animation: eq-astrolabe-spin 28s linear infinite;
+}
+
+.eq-anim-buff {
+  animation: eq-buff 780ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.eq-anim-cover {
+  animation: eq-cover 440ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.eq-anim-dmg {
+  animation: eq-float-dmg 2400ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.eq-anim-fade {
+  animation: eq-fade-in 180ms ease-out;
+}
+
+/* Reloj cósmico ágil y majestuoso */
+.eq-clock-fade {
+  animation: eq-clock-fade 1900ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.eq-clock-hand {
+  animation: eq-clock-sweep 1450ms cubic-bezier(0.25, 1, 0.35, 1) forwards;
+}
+
+/* Animaciones previas a la Batalla Astral (épicas pero más ágiles) */
+.eq-equinox-radiance {
+  animation: eq-equinox-radiance 3000ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.eq-astral-ring {
+  animation: eq-astral-ring 2400ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Campo estelar luminoso sutil */
+.eq-starfield {
+  background-image:
+    radial-gradient(1.6px 1.6px at 14% 22%, rgba(255, 250, 224, 0.92), transparent),
+    radial-gradient(1.4px 1.4px at 32% 14%, rgba(190, 228, 255, 0.85), transparent),
+    radial-gradient(2px 2px at 56% 18%, rgba(255, 240, 194, 0.92), transparent),
+    radial-gradient(1.5px 1.5px at 78% 12%, rgba(212, 236, 255, 0.9), transparent),
+    radial-gradient(1.8px 1.8px at 88% 36%, rgba(255, 232, 178, 0.84), transparent),
+    radial-gradient(1.4px 1.4px at 22% 62%, rgba(202, 232, 255, 0.82), transparent),
+    radial-gradient(2px 2px at 44% 78%, rgba(255, 246, 206, 0.88), transparent),
+    radial-gradient(1.5px 1.5px at 72% 72%, rgba(216, 204, 255, 0.85), transparent),
+    radial-gradient(1.6px 1.6px at 9% 84%, rgba(255, 252, 230, 0.88), transparent),
+    radial-gradient(1.4px 1.4px at 92% 82%, rgba(194, 232, 255, 0.85), transparent);
+  animation: eq-star-twinkle 4.8s ease-in-out infinite;
+}
+
+/* Brillo diagonal dinámico al pasar sobre una carta */
+.eq-card-sheen {
+  position: relative;
+  overflow: hidden;
+}
+
+.eq-card-sheen::after {
+  content: '';
+  position: absolute;
+  inset: -40% -60%;
+  background: linear-gradient(
+    115deg,
+    transparent 38%,
+    rgba(255, 250, 224, 0.28) 50%,
+    transparent 62%
+  );
+  transform: translateX(-120%) rotate(8deg);
+  transition: transform 520ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+.group:hover .eq-card-sheen::after,
+.eq-card-sheen:hover::after {
+  transform: translateX(120%) rotate(8deg);
+}
+
+/* =====================================================================
+   Estilo de mesa estilo Hearthstone: biseles, engastes de joyas y cristales
+   ===================================================================== */
+
+@layer components {
+  .eq-board-panel {
+    border: 2px solid var(--eq-border-strong);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 244, 210, 0.22),
+      inset 0 0 28px rgba(0, 0, 0, 0.26),
+      0 10px 24px rgba(0, 0, 0, 0.32);
+  }
+
+  .theme-day .eq-board-panel {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.65),
+      inset 0 0 22px rgba(120, 82, 24, 0.12),
+      0 10px 24px rgba(40, 26, 8, 0.22);
+  }
+
+  .eq-board-well {
+    border: 1px solid var(--eq-border);
+    box-shadow: inset 0 2px 10px rgba(0, 0, 0, 0.24);
+  }
+
+  .theme-day .eq-board-well {
+    box-shadow: inset 0 2px 8px rgba(96, 66, 20, 0.14);
+  }
+}
+
+.eq-hero-medallion {
+  position: relative;
+  border-radius: 50% 50% 18% 18% / 44% 44% 18% 18%;
+  border: 2.5px solid #e2b453;
+  box-shadow:
+    0 0 0 1.5px rgba(24, 15, 4, 0.8),
+    inset 0 0 12px rgba(255, 232, 168, 0.22),
+    0 6px 14px rgba(0, 0, 0, 0.42);
+  background: #141a33;
+}
+
+.eq-hero-hp {
+  position: absolute;
+  right: -7px;
+  bottom: -6px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 5px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 800;
+  font-size: 13px;
+  color: #fff8f5;
+  background: radial-gradient(circle at 32% 28%, #ff7882 0%, #c9243f 56%, #6e0f20 100%);
+  border: 2px solid #f4cf7c;
+  box-shadow: 0 3px 6px rgba(0, 0, 0, 0.45);
+}
+
+.eq-talisman-rack {
+  background: linear-gradient(180deg, rgba(16, 22, 42, 0.72), rgba(10, 14, 28, 0.86));
+  border: 1.5px solid rgba(226, 198, 128, 0.45);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 240, 200, 0.16),
+    inset 0 -2px 8px rgba(0, 0, 0, 0.45),
+    0 4px 10px rgba(0, 0, 0, 0.25);
+  color: #f8f5ec;
+}
+
+.theme-day .eq-talisman-rack {
+  background: linear-gradient(180deg, rgba(64, 46, 24, 0.86), rgba(40, 28, 14, 0.94));
+  border-color: rgba(212, 162, 68, 0.72);
+  color: #fff6e0;
+}
+
+.eq-gem-socket {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 3px 3px;
+  border-radius: 10px;
+  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1), filter 160ms ease;
+}
+
+.eq-gem-glow-solar {
+  filter: drop-shadow(0 0 8px rgba(255, 190, 62, 0.72));
+}
+
+.eq-gem-glow-lunar {
+  filter: drop-shadow(0 0 8px rgba(124, 174, 255, 0.78));
+}
+
+.eq-gem-glow-relic {
+  filter: drop-shadow(0 0 8px rgba(78, 224, 178, 0.75));
+}
+
+.eq-hour-crystal {
+  width: 14px;
+  height: 18px;
+  display: inline-block;
+  clip-path: polygon(50% 0%, 100% 34%, 100% 66%, 50% 100%, 0% 66%, 0% 34%);
+  transition: transform 150ms ease, opacity 150ms ease;
+}
+
+.eq-hour-crystal-on {
+  background: linear-gradient(180deg, #e0f7ff 0%, #3ab5f2 45%, #1659a3 100%);
+  box-shadow: 0 0 8px rgba(74, 192, 250, 0.65);
+}
+
+.eq-hour-crystal-off {
+  background: rgba(20, 26, 46, 0.65);
+  opacity: 0.45;
+}
+
+.eq-turn-button {
+  background: linear-gradient(180deg, #ffe28a 0%, #e0a32e 55%, #b57314 100%);
+  color: #1f1303;
+  border: 2px solid #f9e6ad;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.6),
+    0 3px 0 #663d06,
+    0 6px 14px rgba(0, 0, 0, 0.35);
+  transition: transform 120ms ease, filter 120ms ease;
+}
+
+.eq-turn-button:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.eq-turn-button:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    0 1px 0 #663d06;
+}
+
+.eq-turn-button:disabled {
+  background: linear-gradient(180deg, #646b7d 0%, #444957 100%);
+  color: #d4d8e3;
+  border-color: rgba(255, 255, 255, 0.25);
+  box-shadow: none;
+}
+
+/* =====================================================================
+   Arena unificada estilo TFT: fuego solar / cristales de hielo lunar
+   ===================================================================== */
+
+@layer components {
+  .eq-info-bar {
+    background: var(--eq-surface);
+    border: 1.5px solid var(--eq-border-strong);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 244, 210, 0.2),
+      0 6px 18px rgba(0, 0, 0, 0.34);
+  }
+}
+
+.eq-arena-solar {
+  border: 2.5px solid rgba(196, 138, 34, 0.9);
+  box-shadow:
+    0 0 28px rgba(176, 108, 16, 0.46),
+    inset 0 0 42px rgba(148, 86, 10, 0.38);
+}
+
+.eq-arena-lunar {
+  border: 2.5px solid rgba(138, 198, 255, 0.82);
+  box-shadow:
+    0 0 28px rgba(96, 162, 255, 0.42),
+    inset 0 0 36px rgba(132, 196, 255, 0.26);
+}
+
+.eq-territory-favored-solar {
+  background: radial-gradient(ellipse 88% 82% at 50% 50%, rgba(194, 128, 24, 0.36), rgba(132, 74, 10, 0.2) 60%, transparent 82%);
+  box-shadow: inset 0 0 40px rgba(188, 118, 18, 0.42);
+}
+
+.eq-territory-favored-lunar {
+  background: radial-gradient(ellipse 88% 82% at 50% 50%, rgba(128, 202, 255, 0.34), rgba(80, 150, 255, 0.14) 60%, transparent 80%);
+  box-shadow: inset 0 0 38px rgba(132, 204, 255, 0.4);
+}
+
+.eq-territory-muted {
+  background: rgba(8, 10, 18, 0.28);
+  filter: saturate(0.76) brightness(0.88);
+}
+
+@keyframes eq-attack-flash {
+  0% {
+    opacity: 0;
+    transform: scale(0.72);
+  }
+  20% {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.18);
+  }
+}
+
+.eq-attack-flash {
+  animation: eq-attack-flash 480ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@layer components {
+  .eq-card-solar {
+    border-color: rgba(245, 186, 72, 0.88);
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 232, 168, 0.25),
+      0 5px 12px rgba(48, 26, 4, 0.36);
+  }
+
+  .eq-card-lunar {
+    border-color: rgba(132, 188, 255, 0.88);
+    box-shadow:
+      inset 0 0 0 1px rgba(214, 236, 255, 0.25),
+      0 5px 12px rgba(8, 22, 54, 0.42);
+  }
+
+  .eq-card-surface {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, rgba(0, 0, 0, 0.22) 100%),
+      var(--eq-card-bg);
+  }
+
+  .eq-arena-unit {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.05) 0%, rgba(0, 0, 0, 0.28) 100%),
+      var(--eq-card-bg);
+  }
+
+  .eq-arena-defensa {
+    background: linear-gradient(180deg, rgba(130, 174, 240, 0.14) 0%, rgba(18, 28, 54, 0.94) 100%);
+  }
+
+  .eq-card-defensa {
+    border-color: rgba(136, 178, 240, 0.88);
+    box-shadow:
+      inset 0 0 0 1px rgba(208, 228, 255, 0.28),
+      0 6px 14px rgba(10, 22, 48, 0.48);
+  }
+
+  .eq-card-hada-solar {
+    border-color: rgba(255, 210, 92, 0.94);
+    box-shadow:
+      inset 0 0 12px rgba(255, 188, 54, 0.22),
+      0 6px 16px rgba(112, 54, 6, 0.48);
+  }
+
+  .eq-card-hada-lunar {
+    border-color: rgba(154, 208, 255, 0.94);
+    box-shadow:
+      inset 0 0 12px rgba(124, 188, 255, 0.24),
+      0 6px 16px rgba(12, 28, 74, 0.52);
+  }
+
+  .eq-card-especial {
+    border-color: rgba(255, 152, 82, 0.92);
+    box-shadow:
+      inset 0 0 12px rgba(132, 212, 255, 0.18),
+      0 6px 16px rgba(56, 16, 48, 0.5);
+  }
+
+  /* Marcos de categoría de carta pedidos */
+  .eq-card-cat-campeon {
+    border-color: #ef4444;
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 160, 160, 0.42),
+      inset 0 0 14px rgba(239, 68, 68, 0.24),
+      0 6px 18px rgba(127, 29, 29, 0.62);
+  }
+
+  .eq-card-cat-comun {
+    border-color: #22c55e;
+    box-shadow:
+      inset 0 0 0 1px rgba(167, 243, 208, 0.38),
+      inset 0 0 12px rgba(34, 197, 94, 0.2),
+      0 5px 15px rgba(20, 83, 45, 0.55);
+  }
+
+  .eq-card-cat-especial {
+    border-color: #a855f7;
+    box-shadow:
+      inset 0 0 0 1px rgba(233, 213, 255, 0.4),
+      inset 0 0 14px rgba(168, 85, 247, 0.24),
+      0 6px 18px rgba(88, 28, 135, 0.62);
+  }
+
+  .eq-card-cat-defensa {
+    border-color: #3b82f6;
+    box-shadow:
+      inset 0 0 0 1px rgba(191, 219, 254, 0.4),
+      inset 0 0 14px rgba(59, 130, 246, 0.22),
+      0 6px 18px rgba(30, 58, 138, 0.6);
+  }
+}
+
+/* Difuminado suave sin bordes para edificios realistas del pueblo */
+.eq-building-mask {
+  mask-image: radial-gradient(ellipse 74% 72% at 50% 50%, #000 54%, transparent 96%);
+  -webkit-mask-image: radial-gradient(ellipse 74% 72% at 50% 50%, #000 54%, transparent 96%);
+}
+
+.eq-cost-gem {
+  background: linear-gradient(180deg, #6fd9ff 0%, #247ec4 52%, #0e386e 100%);
+  clip-path: polygon(50% 0%, 100% 24%, 100% 76%, 50% 100%, 0% 76%, 0% 24%);
+  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.55));
+}
+
+@keyframes eq-drawer-up {
+  from {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.eq-drawer-up {
+  animation: eq-drawer-up 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.eq-arena-slot {
+  border: 1.5px dashed rgba(255, 232, 180, 0.28);
+  background: rgba(12, 10, 18, 0.42);
+}
+
+.eq-arena-slot-def {
+  border-color: rgba(154, 198, 255, 0.3);
+  background: rgba(12, 18, 32, 0.38);
+}
+
+.eq-equinox-seam {
+  background: linear-gradient(
+    90deg,
+    rgba(10, 12, 22, 0.42) 0%,
+    rgba(16, 18, 32, 0.78) 20%,
+    rgba(16, 18, 32, 0.82) 80%,
+    rgba(10, 12, 22, 0.42) 100%
+  );
+  border-top: 1px solid rgba(255, 224, 148, 0.36);
+  border-bottom: 1px solid rgba(255, 224, 148, 0.36);
+}
+
+.eq-arena-lunar .eq-equinox-seam {
+  border-top-color: rgba(152, 206, 255, 0.42);
+  border-bottom-color: rgba(152, 206, 255, 0.42);
+}
+
+@keyframes eq-ember-rise {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.7);
+  }
+  25% {
+    opacity: 0.92;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-130px) scale(1.2);
+  }
+}
+
+@keyframes eq-frost-glint {
+  0%, 100% {
+    opacity: 0.14;
+    transform: translateY(0) scale(0.8) rotate(45deg);
+  }
+  50% {
+    opacity: 0.9;
+    transform: translateY(-24px) scale(1.15) rotate(45deg);
+  }
+}
+
+.eq-ember-dot {
+  position: absolute;
+  bottom: 6%;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: radial-gradient(circle, #fff3b0 0%, #ff922b 58%, transparent 100%);
+  box-shadow: 0 0 10px rgba(255, 160, 40, 0.85);
+  animation: eq-ember-rise 4.4s ease-out infinite;
+}
+
+.eq-frost-dot {
+  position: absolute;
+  top: 46%;
+  width: 7px;
+  height: 7px;
+  background: linear-gradient(135deg, #ffffff 0%, #8cd0ff 65%, transparent 100%);
+  box-shadow: 0 0 10px rgba(132, 202, 255, 0.9);
+  animation: eq-frost-glint 4.2s ease-in-out infinite;
+}
+
+/* =====================================================================
+   Estilo pixel art 32-bit y unidades vivas estilo TFT
+   ===================================================================== */
+
+.eq-pixelated {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+@keyframes eq-sprite-idle {
+  0%, 100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-2.5px) scale(1.028);
+  }
+}
+
+.eq-sprite-idle {
+  animation: eq-sprite-idle 2.8s ease-in-out infinite;
+  transform-origin: center bottom;
+}
+
+.eq-unit-shadow {
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.56) 0%, rgba(0, 0, 0, 0) 72%);
+}
+
+.eq-hour-semi {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-top-right-radius: 999px;
+  border-bottom-right-radius: 999px;
+  border-left-width: 0;
+}
+
+@keyframes eq-deck-shuffle {
+  0%, 100% {
+    transform: translateX(0) rotate(0deg);
+  }
+  25% {
+    transform: translateX(-18px) rotate(-6deg) translateY(-4px);
+  }
+  50% {
+    transform: translateX(18px) rotate(6deg) translateY(-6px);
+  }
+  75% {
+    transform: translateX(-8px) rotate(-3deg);
+  }
+}
+
+@keyframes eq-deal-card-in {
+  0% {
+    opacity: 0;
+    transform: translateY(-46px) scale(0.62) rotateY(180deg);
+  }
+  65% {
+    opacity: 1;
+    transform: translateY(4px) scale(1.04) rotateY(18deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1) rotateY(0deg);
+  }
+}
+
+.eq-deck-shuffle {
+  animation: eq-deck-shuffle 0.85s ease-in-out infinite;
+}
+
+.eq-deal-card {
+  animation: eq-deal-card-in 0.52s cubic-bezier(0.22, 1, 0.36, 1) both;
+  transform-style: preserve-3d;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .eq-anim-enter,
+  .eq-anim-attack-up,
+  .eq-anim-attack-down,
+  .eq-anim-hit,
+  .eq-anim-zamarreo,
+  .eq-direct-hit-ghost,
+  .eq-impact-burst,
+  .eq-astrolabe-spin,
+  .eq-starfield,
+  .eq-anim-buff,
+  .eq-anim-cover,
+  .eq-anim-dmg,
+  .eq-anim-fade,
+  .eq-clock-fade,
+  .eq-clock-hand,
+  .eq-equinox-radiance,
+  .eq-astral-ring,
+  .eq-card-sheen::after,
+  .eq-gem-socket,
+  .eq-turn-button,
+  .eq-ember-dot,
+  .eq-frost-dot,
+  .eq-attack-flash,
+  .eq-sprite-idle,
+  .eq-deck-shuffle,
+  .eq-deal-card {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+.eq-no-particles .eq-starfield,
+.eq-no-particles .eq-ember-dot,
+.eq-no-particles .eq-frost-dot {
+  display: none !important;
+}
+
+.eq-reduce-motion .eq-anim-enter,
+.eq-reduce-motion .eq-anim-attack-up,
+.eq-reduce-motion .eq-anim-attack-down,
+.eq-reduce-motion .eq-anim-hit,
+.eq-reduce-motion .eq-anim-zamarreo,
+.eq-reduce-motion .eq-direct-hit-ghost,
+.eq-reduce-motion .eq-impact-burst,
+.eq-reduce-motion .eq-astrolabe-spin,
+.eq-reduce-motion .eq-starfield,
+.eq-reduce-motion .eq-anim-buff,
+.eq-reduce-motion .eq-anim-cover,
+.eq-reduce-motion .eq-anim-dmg,
+.eq-reduce-motion .eq-anim-fade,
+.eq-reduce-motion .eq-clock-fade,
+.eq-reduce-motion .eq-clock-hand,
+.eq-reduce-motion .eq-equinox-radiance,
+.eq-reduce-motion .eq-astral-ring,
+.eq-reduce-motion .eq-card-sheen::after,
+.eq-reduce-motion .eq-gem-socket,
+.eq-reduce-motion .eq-turn-button,
+.eq-reduce-motion .eq-ember-dot,
+.eq-reduce-motion .eq-frost-dot,
+.eq-reduce-motion .eq-attack-flash,
+.eq-reduce-motion .eq-sprite-idle,
+.eq-reduce-motion .eq-deck-shuffle,
+.eq-reduce-motion .eq-deal-card {
+  animation: none !important;
+  transition: none !important;
+}
