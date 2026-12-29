@@ -12,7 +12,14 @@ import {
   NombreTalisman,
   UnidadEnMesa,
 } from '../types';
-import { cubrirUnidadAliada, herirUnidad, limpiarCoberturasHacia } from './combat';
+import {
+  carrilConCupo,
+  cubrirUnidadAliada,
+  cupoLibreEnCarril,
+  herirUnidad,
+  limpiarCoberturasHacia,
+  nombreCarril,
+} from './combat';
 import {
   agregarBonoSiCabe,
   cartasSobrantes,
@@ -77,15 +84,20 @@ export function elegirTalisman(
   return true;
 }
 
-/** Indica si un jugador puede invocar una carta de soldado o defensa. */
+/** Indica si un jugador puede invocar una carta de soldado o defensa (opcionalmente en un carril específico). */
 export function puedeInvocar(
   estado: EstadoPartida,
   jugador: EstadoJugador,
-  id: IdCarta
+  id: IdCarta,
+  carril?: Carril
 ): boolean {
   const def = CARTAS[id];
   if (estado.subfase !== 'JUGANDO' || def.coste > jugador.horas) return false;
-  if (def.tipo === 'soldado') return jugador.soldados.length < REGLAS.maxSoldados;
+  if (def.tipo === 'soldado') {
+    return carril !== undefined
+      ? cupoLibreEnCarril(jugador, id, carril)
+      : carrilConCupo(jugador, id) !== null;
+  }
   if (def.tipo === 'defensa') return jugador.defensas.length < REGLAS.maxDefensas;
   return false;
 }
@@ -143,13 +155,20 @@ export function invocarCarta(
   uidAliadoACubrir?: string
 ): boolean {
   const id = jugador.mano[indiceMano];
-  if (!id || !puedeInvocar(estado, jugador, id)) return false;
+  if (!id || !puedeInvocar(estado, jugador, id, carril)) return false;
 
   const def = CARTAS[id];
+  const carrilFinal =
+    carril !== undefined
+      ? carril
+      : def.tipo === 'soldado'
+        ? carrilConCupo(jugador, id) ?? undefined
+        : undefined;
+  if (def.tipo === 'soldado' && carrilFinal === undefined) return false;
   jugador.mano.splice(indiceMano, 1);
   jugador.horas -= def.coste;
 
-  const unidad = crearUnidad(estado, jugador, id, { carril });
+  const unidad = crearUnidad(estado, jugador, id, { carril: carrilFinal });
   if (def.tipo === 'soldado') {
     jugador.soldados.push(unidad);
     aplicarBonosPreDespliegue(estado, jugador, unidad, true, bonos);
@@ -178,13 +197,13 @@ export function puedeCampeonInvocarHada(
 ): boolean {
   if (estado.subfase !== 'JUGANDO') return false;
   if (jugador.horas < REGLAS.costeHabilidad) return false;
-  if (jugador.soldados.length >= REGLAS.maxSoldados) return false;
+  if (carrilConCupo(jugador, 'helia') === null) return false;
   const camp = jugador.soldados.find((s) => s.uid === uidCampeon && s.id === 'campeon');
   if (!camp) return false;
   return camp.turnosDormido === 0 && !camp.atacoEstaRonda;
 }
 
-/** Habilidad del Campeón (1h): invoca un hada de la naturaleza del líder directo al campo en su carril. */
+/** Habilidad del Campeón (1h): invoca un hada de la naturaleza del líder directo al campo en su carril (o en otro aéreo libre). */
 export function invocarHadaDesdeCampeon(
   estado: EstadoPartida,
   jugador: EstadoJugador,
@@ -197,11 +216,15 @@ export function invocarHadaDesdeCampeon(
   const nat = NATURALEZA_LIDER[jugador.lider];
   const poolHadas: IdCarta[] = nat === 'Día' ? ['helia', 'brisol'] : ['nyra', 'lunet'];
   const idHada = poolHadas[estado.contadorUid % poolHadas.length];
+  const carrilHada = cupoLibreEnCarril(jugador, idHada, camp.carril)
+    ? camp.carril
+    : carrilConCupo(jugador, idHada);
+  if (carrilHada === null) return false;
 
   jugador.horas -= REGLAS.costeHabilidad;
   camp.atacoEstaRonda = true;
 
-  const hada = crearUnidad(estado, jugador, idHada, { carril: camp.carril });
+  const hada = crearUnidad(estado, jugador, idHada, { carril: carrilHada });
   jugador.soldados.push(hada);
   const nombreCamp = camp.nombrePropio ?? nombreCarta('campeon', nat);
   const nombreHada = hada.nombrePropio ?? nombreCarta(idHada, nat);
@@ -318,18 +341,23 @@ export function soldadosAptosParaHada(jugador: EstadoJugador, _idHada: IdCarta):
   return jugador.soldados;
 }
 
-/** Indica si un jugador puede invocar un hada al campo. */
+/** Indica si un jugador puede invocar un hada al campo (cupo aéreo independiente: max 2 por carril). */
 export function puedeUsarHada(
   estado: EstadoPartida,
   jugador: EstadoJugador,
-  idHada: IdCarta
+  idHada: IdCarta,
+  carril?: Carril
 ): boolean {
   const def = CARTAS[idHada];
+  const hayCupo =
+    carril !== undefined
+      ? cupoLibreEnCarril(jugador, idHada, carril)
+      : carrilConCupo(jugador, idHada) !== null;
   return (
     estado.subfase === 'JUGANDO' &&
     def.tipo === 'hada' &&
     jugador.horas >= def.coste &&
-    jugador.soldados.length < REGLAS.maxSoldados
+    hayCupo
   );
 }
 
@@ -356,17 +384,19 @@ export function usarHada(
   opciones?: { saltarAtaque?: boolean }
 ): boolean {
   const id = jugador.mano[indiceMano];
-  if (!id || !puedeUsarHada(estado, jugador, id)) return false;
+  if (!id || !puedeUsarHada(estado, jugador, id, carril)) return false;
 
   const def = CARTAS[id];
+  const carrilFinal = carril !== undefined ? carril : carrilConCupo(jugador, id);
+  if (carrilFinal === null) return false;
   const rival = rivalDe(estado, jugador);
   const aptos = objetivosRivalesHada(rival);
   const unicos = [...new Set(uidsObjetivos)].filter((uid) => aptos.some((a) => a.uid === uid));
 
-  // Descuenta horas, saca de mano y coloca el hada EN EL CAMPO como unidad
+  // Descuenta horas, saca de mano y coloca el hada EN EL CAMPO como unidad voladora
   jugador.horas -= def.coste;
   jugador.mano.splice(indiceMano, 1);
-  const hadaEnCampo = crearUnidad(estado, jugador, id, { carril });
+  const hadaEnCampo = crearUnidad(estado, jugador, id, { carril: carrilFinal });
   jugador.soldados.push(hadaEnCampo);
   aplicarBonosPreDespliegue(estado, jugador, hadaEnCampo, true, bonos);
   if (uidGuardianCobertor) {
@@ -375,11 +405,14 @@ export function usarHada(
   const nombreHada = hadaEnCampo.nombrePropio ?? def.nombre;
 
   if (opciones?.saltarAtaque) {
-    registrar(estado, `${jugador.nombre} invoca a ${nombreHada} al campo (sin atacar).`);
+    registrar(
+      estado,
+      `${jugador.nombre} despliega a ${nombreHada} en el carril aéreo ${nombreCarril(hadaEnCampo.carril)}.`
+    );
     emitirVisual(estado, {
-      tipo: 'interaccion',
-      titulo: `${nombreHada} al campo`,
-      etiquetaValor: 'Sin ataque',
+      tipo: 'invocar',
+      titulo: `${nombreHada} en ${nombreCarril(hadaEnCampo.carril)}`,
+      etiquetaValor: 'Voladora',
       cartaOrigen: id,
       esPositivo: true,
       esRival: jugador.indice === 1,
@@ -754,7 +787,8 @@ function revivirSoldado(
   id: IdCarta,
   mitadVida: boolean
 ): boolean {
-  if (jugador.soldados.length >= REGLAS.maxSoldados) return false;
+  const carrilLibre = carrilConCupo(jugador, id);
+  if (carrilLibre === null) return false;
   const idx = jugador.descarte.indexOf(id);
   if (idx < 0 || CARTAS[id].tipo !== 'soldado') return false;
 
@@ -763,7 +797,7 @@ function revivirSoldado(
   const bonoLeo = jugador.talismanActivo === 'Leo' ? REGLAS.bonoLeoPvSoldado : 0;
   const pvFinal = mitadVida ? Math.ceil(basePv / 2) : basePv + bonoLeo;
 
-  jugador.soldados.push(crearUnidad(estado, jugador, id, { pv: pvFinal }));
+  jugador.soldados.push(crearUnidad(estado, jugador, id, { pv: pvFinal, carril: carrilLibre }));
   return true;
 }
 
@@ -1071,6 +1105,155 @@ export function usarHabilidadResucitadora(
   return true;
 }
 
+/** Indica si un hada estándar (Mia, Lua, Midna, Nina) en el campo puede usar Curar +2 PV (1h). */
+export function puedeCurarConHada(
+  estado: EstadoPartida,
+  jugador: EstadoJugador,
+  uidHada: string
+): boolean {
+  if (estado.subfase !== 'JUGANDO' || jugador.horas < REGLAS.costeHabilidad) return false;
+  const hada = jugador.soldados.find(
+    (s) =>
+      s.uid === uidHada &&
+      (s.id === 'helia' || s.id === 'brisol' || s.id === 'nyra' || s.id === 'lunet')
+  );
+  if (!hada || hada.turnosDormido > 0 || hada.atacoEstaRonda) return false;
+  return jugador.soldados.some((s) => s.pv < pvMaxEfectivos(jugador, s));
+}
+
+/** Habilidad de las hadas voladoras en el campo (1h): cura +2 PV a un aliado. */
+export function usarCurarHada(
+  estado: EstadoPartida,
+  jugador: EstadoJugador,
+  uidHada: string,
+  uidAliado: string
+): boolean {
+  if (!puedeCurarConHada(estado, jugador, uidHada)) return false;
+  const hada = jugador.soldados.find((s) => s.uid === uidHada);
+  const aliado = jugador.soldados.find((s) => s.uid === uidAliado);
+  if (!hada || !aliado) return false;
+
+  const maxPv = pvMaxEfectivos(jugador, aliado);
+  if (aliado.pv >= maxPv) return false;
+
+  const antes = aliado.pv;
+  aliado.pv = Math.min(maxPv, aliado.pv + REGLAS.curaHadaCampo);
+  const curado = aliado.pv - antes;
+
+  jugador.horas -= REGLAS.costeHabilidad;
+  hada.atacoEstaRonda = true;
+  hada.animacion = 'buff';
+  aliado.animacion = 'buff';
+
+  const nat = NATURALEZA_LIDER[jugador.lider];
+  const nomHada = hada.nombrePropio ?? nombreCarta(hada.id, nat);
+  const nomAliado = aliado.nombrePropio ?? nombreCarta(aliado.id, nat);
+
+  emitirCambio(estado, aliado, `+${curado} PV`, 'cura');
+  emitirVisual(estado, {
+    tipo: 'habilidad',
+    titulo: `${nomHada} cura a ${nomAliado}`,
+    etiquetaValor: `+${curado} PV`,
+    cartaOrigen: hada.id,
+    cartaDestino: aliado.id,
+    esPositivo: true,
+    esRival: jugador.indice === 1,
+  });
+  registrar(estado, `${jugador.nombre}: ${nomHada} cura +${curado} PV a ${nomAliado}.`);
+  return true;
+}
+
+/** Indica si el hada Aurelia / Selena (resucitadora) puede usar su habilidad de sopor (dormir enemigo o dormir+curar aliado). */
+export function puedeUsarHadaSopor(
+  estado: EstadoPartida,
+  jugador: EstadoJugador,
+  uidHada: string
+): boolean {
+  if (estado.subfase !== 'JUGANDO' || jugador.horas < REGLAS.costeHabilidad) return false;
+  const hada = obtenerResucitadoraDisponible(jugador, uidHada);
+  if (!hada || hada.atacoEstaRonda) return false;
+  const rival = rivalDe(estado, jugador);
+  const hayEnemigo = rival.soldados.some((s) => s.turnosDormido === 0);
+  const hayAliado = jugador.soldados.some(
+    (s) => s.uid !== hada.uid && s.turnosDormido === 0 && s.pv < pvMaxEfectivos(jugador, s)
+  );
+  return hayEnemigo || hayAliado || jugador.soldados.some((s) => s.uid !== hada.uid && s.turnosDormido === 0);
+}
+
+/**
+ * Habilidad del hada Aurelia / Selena (1h):
+ * - 'dormir_enemigo': duerme 1 enemigo por 2 rondas.
+ * - 'dormir_aliado': duerme 1 aliado por 1 ronda y le recupera +3 PV.
+ */
+export function usarHadaSopor(
+  estado: EstadoPartida,
+  jugador: EstadoJugador,
+  uidHada: string,
+  uidObjetivo: string,
+  opcion: 'dormir_enemigo' | 'dormir_aliado'
+): boolean {
+  if (estado.subfase !== 'JUGANDO' || jugador.horas < REGLAS.costeHabilidad) return false;
+  const hada = obtenerResucitadoraDisponible(jugador, uidHada);
+  if (!hada || hada.atacoEstaRonda) return false;
+
+  const nat = NATURALEZA_LIDER[jugador.lider];
+  const nomHada = hada.nombrePropio ?? nombreCarta('resucitadora', nat);
+
+  if (opcion === 'dormir_enemigo') {
+    const rival = rivalDe(estado, jugador);
+    const enemigo = rival.soldados.find((s) => s.uid === uidObjetivo && s.turnosDormido === 0);
+    if (!enemigo) return false;
+    jugador.horas -= REGLAS.costeHabilidad;
+    hada.atacoEstaRonda = true;
+    hada.turnosDormido = REGLAS.turnosDormidoResucitadora;
+    enemigo.turnosDormido = REGLAS.turnosDormidoResucitadoraEnemigo;
+    enemigo.animacion = 'golpe';
+
+    const nomE = enemigo.nombrePropio ?? nombreCarta(enemigo.id, NATURALEZA_LIDER[rival.lider]);
+    emitirCambio(estado, enemigo, `Zzz ${REGLAS.turnosDormidoResucitadoraEnemigo}R`, 'cubre');
+    emitirVisual(estado, {
+      tipo: 'habilidad',
+      titulo: `${nomHada} duerme a ${nomE}`,
+      etiquetaValor: `Zzz · ${REGLAS.turnosDormidoResucitadoraEnemigo}R`,
+      cartaOrigen: 'resucitadora',
+      cartaDestino: enemigo.id,
+      esPositivo: false,
+      esRival: jugador.indice === 1,
+    });
+    registrar(estado, `${jugador.nombre}: ${nomHada} duerme a ${nomE} durante ${REGLAS.turnosDormidoResucitadoraEnemigo} rondas.`);
+    return true;
+  }
+
+  const aliado = jugador.soldados.find((s) => s.uid === uidObjetivo && s.turnosDormido === 0);
+  if (!aliado) return false;
+  const antes = aliado.pv;
+  const maxPv = pvMaxEfectivos(jugador, aliado);
+  aliado.pv = Math.min(maxPv, aliado.pv + REGLAS.curaResucitadoraSueno);
+  const curado = aliado.pv - antes;
+
+  jugador.horas -= REGLAS.costeHabilidad;
+  hada.atacoEstaRonda = true;
+  if (aliado.uid !== hada.uid) {
+    hada.turnosDormido = REGLAS.turnosDormidoResucitadora;
+  }
+  aliado.turnosDormido = REGLAS.turnosDormidoResucitadoraAliado;
+  aliado.animacion = 'buff';
+
+  const nomA = aliado.nombrePropio ?? nombreCarta(aliado.id, nat);
+  emitirCambio(estado, aliado, `+${curado} PV · Zzz`, 'cura');
+  emitirVisual(estado, {
+    tipo: 'habilidad',
+    titulo: `${nomHada} arrulla a ${nomA}`,
+    etiquetaValor: `+${curado} PV · Zzz`,
+    cartaOrigen: 'resucitadora',
+    cartaDestino: aliado.id,
+    esPositivo: true,
+    esRival: jugador.indice === 1,
+  });
+  registrar(estado, `${jugador.nombre}: ${nomHada} duerme a ${nomA} (1R) y le recupera +${curado} PV.`);
+  return true;
+}
+
 /** Edificio asociado a cada acción del pueblo. */
 export function edificioDeAccion(accion: AccionPueblo): NombreEdificio {
   switch (accion) {
@@ -1104,7 +1287,7 @@ export function puedeUsarEdificio(
     case 'curar':
       return jugador.soldados.some((s) => s.pv < pvMaxEfectivos(jugador, s));
     case 'revivir':
-      return jugador.soldados.length < REGLAS.maxSoldados && soldadosEnDescarte(jugador).length > 0;
+      return soldadosEnDescarte(jugador).some((id) => carrilConCupo(jugador, id) !== null);
     case 'trascender':
       return jugador.soldados.some((s) => !s.trasciende);
     case 'reparar':

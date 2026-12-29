@@ -15,13 +15,13 @@ import {
   puedeUsarEdificio,
   puedeUsarEspecial,
   puedeUsarHada,
-  soldadosEnDescarte,
   usarAriete,
+  usarCurarHada,
   usarDespojo,
   usarEdificioPueblo,
   usarHabilidadPrestada,
-  usarHabilidadResucitadora,
   usarHada,
+  usarHadaSopor,
   usarJoyaActiva,
   usarMartilloOrin,
   usarSopor,
@@ -31,8 +31,10 @@ import {
 import {
   ataqueEfectivoDe,
   calcularDanioAUnidad,
+  carrilConCupo,
   cruzarPuenteUnidad,
   ejecutarAtaque,
+  ejecutarLluviaFlechasGemelos,
   puedeAtacar,
   puedeAtacarObjetivoPorCarril,
   sinDefensaEnCarril,
@@ -76,7 +78,10 @@ function invocarMejorDeTipo(
     }
   });
 
-  return mejorIdx >= 0 && invocarCarta(estado, ia, mejorIdx);
+  if (mejorIdx < 0) return false;
+  const idElegida = ia.mano[mejorIdx];
+  const carril = tipo === 'soldado' ? carrilConCupo(ia, idElegida) ?? undefined : undefined;
+  return invocarCarta(estado, ia, mejorIdx, carril);
 }
 
 /** Evalúa y ejecuta un ataque inteligente de la IA. */
@@ -87,6 +92,24 @@ function intentarAtacarIA(
 ): boolean {
   for (const soldado of ia.soldados) {
     if (!puedeAtacar(estado, ia, soldado)) continue;
+
+    // Arqueros gemelos usan Lluvia de flechas si hay 2+ enemigos en el mismo carril
+    if (soldado.arquerosGemelos) {
+      let mejorCarril: (0 | 1 | 2) | null = null;
+      let maxObjetivos = 1;
+      for (const c of [0, 1, 2] as const) {
+        const cant =
+          humano.soldados.filter((s) => s.carril === c).length +
+          humano.defensas.filter((d) => d.pv > 0 && d.carril === c).length;
+        if (cant > maxObjetivos) {
+          maxObjetivos = cant;
+          mejorCarril = c;
+        }
+      }
+      if (mejorCarril !== null && ejecutarLluviaFlechasGemelos(estado, ia, soldado.uid, mejorCarril)) {
+        return true;
+      }
+    }
 
     const ordenHumanos = [...humano.soldados]
       .filter((s) => puedeAtacarObjetivoPorCarril(soldado, humano, s.uid))
@@ -260,14 +283,35 @@ function elegirAccionIA(estado: EstadoPartida, ia: EstadoJugador, humano: Estado
     }
   }
 
-  // 8. Usa Resucitadora si hay soldados en descarte y espacio.
+  // 8. Usa Hada de sopor (Aurelia/Selena) para dormir amenaza o curar aliado dormido.
   const resu = obtenerResucitadoraDisponible(ia);
-  const enDescarte = soldadosEnDescarte(ia);
-  if (resu && enDescarte.length > 0 && ia.soldados.length < REGLAS.maxSoldados) {
-    const elegido: IdCarta = [...enDescarte].sort(
-      (a, b) => (CARTAS[b].coste ?? 0) - (CARTAS[a].coste ?? 0)
-    )[0];
-    if (usarHabilidadResucitadora(estado, ia, resu.uid, [elegido])) return true;
+  if (resu && !resu.atacoEstaRonda && ia.horas >= REGLAS.costeHabilidad) {
+    const heridoAliado = ia.soldados.find(
+      (s) => s.uid !== resu.uid && s.turnosDormido === 0 && s.pvMaxBase - s.pv >= 2
+    );
+    const amenaza = [...humano.soldados]
+      .filter((s) => s.turnosDormido === 0)
+      .sort((a, b) => (CARTAS[b.id].ataque ?? 0) - (CARTAS[a.id].ataque ?? 0))[0];
+    if (heridoAliado && usarHadaSopor(estado, ia, resu.uid, heridoAliado.uid, 'dormir_aliado')) {
+      return true;
+    }
+    if (amenaza && usarHadaSopor(estado, ia, resu.uid, amenaza.uid, 'dormir_enemigo')) {
+      return true;
+    }
+  }
+
+  // 8b. Hadas voladoras en campo curan +2 PV si un aliado está herido.
+  const hadaCurandera = ia.soldados.find(
+    (s) =>
+      (s.id === 'helia' || s.id === 'brisol' || s.id === 'nyra' || s.id === 'lunet') &&
+      s.turnosDormido === 0 &&
+      !s.atacoEstaRonda
+  );
+  if (hadaCurandera && ia.horas >= REGLAS.costeHabilidad) {
+    const paciente = [...ia.soldados]
+      .filter((s) => s.pvMaxBase - s.pv >= 2)
+      .sort((a, b) => a.pv - b.pv)[0];
+    if (paciente && usarCurarHada(estado, ia, hadaCurandera.uid, paciente.uid)) return true;
   }
 
   // 9. Usa edificios útiles del pueblo.

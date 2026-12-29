@@ -8,6 +8,7 @@ let musicMasterGain: GainNode | null = null;
 let musicTimerId: number | null = null;
 let musicActivo = false;
 let musicEsDia = true;
+let musicEsEpica = false;
 let musicStep = 0;
 let musicPadNodes: OscillatorNode[] = [];
 let visibilityListenerAdded = false;
@@ -55,33 +56,120 @@ function limpiarPadNodes(): void {
   musicPadNodes = [];
 }
 
-function iniciarPad(ctx: AudioContext, dest: AudioNode, esDiaTema: boolean): void {
+function iniciarPad(
+  ctx: AudioContext,
+  dest: AudioNode,
+  esDiaTema: boolean,
+  esEpica = false
+): void {
   limpiarPadNodes();
   const now = ctx.currentTime;
-  const freqs = esDiaTema
-    ? [146.83, 220.0, 293.66] // Re mayor/modal cálido Solar (D3, A3, D4)
-    : [110.0, 164.81, 261.63]; // La menor cósmico Lunar (A2, E3, C4)
+  const freqs = esEpica
+    ? [73.42, 110.0, 146.83, 174.61] // Re menor épico (D2, A2, D3, F3)
+    : esDiaTema
+      ? [146.83, 220.0, 293.66] // Re mayor/modal cálido Solar (D3, A3, D4)
+      : [110.0, 164.81, 261.63]; // La menor cósmico Lunar (A2, E3, C4)
 
   const filter = ctx.createBiquadFilter();
   filter.type = 'lowpass';
-  filter.frequency.setValueAtTime(esDiaTema ? 520 : 390, now);
-  filter.Q.setValueAtTime(0.7, now);
+  filter.frequency.setValueAtTime(esEpica ? 760 : esDiaTema ? 520 : 390, now);
+  filter.Q.setValueAtTime(esEpica ? 1.4 : 0.7, now);
 
   const padGain = ctx.createGain();
   padGain.gain.setValueAtTime(0.0001, now);
-  padGain.gain.linearRampToValueAtTime(0.26, now + 1.4);
+  padGain.gain.linearRampToValueAtTime(esEpica ? 0.34 : 0.26, now + (esEpica ? 0.7 : 1.4));
 
   filter.connect(padGain);
   padGain.connect(dest);
 
   freqs.forEach((f, idx) => {
     const osc = ctx.createOscillator();
-    osc.type = idx === 0 ? 'sine' : 'triangle';
+    osc.type = esEpica ? (idx === 0 ? 'sawtooth' : 'triangle') : idx === 0 ? 'sine' : 'triangle';
     osc.frequency.setValueAtTime(f, now);
-    osc.detune.setValueAtTime((idx - 1) * 4, now);
+    osc.detune.setValueAtTime((idx - 1.5) * (esEpica ? 7 : 4), now);
     osc.connect(filter);
     osc.start(now);
     musicPadNodes.push(osc);
+  });
+}
+
+function tocarTimpani(ctx: AudioContext, dest: AudioNode, freq: number, vol: number): void {
+  const now = ctx.currentTime;
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(freq * 1.45, now);
+  osc.frequency.exponentialRampToValueAtTime(Math.max(38, freq * 0.62), now + 0.26);
+
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.linearRampToValueAtTime(vol, now + 0.012);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.42);
+
+  osc.connect(gain);
+  gain.connect(dest);
+  osc.start(now);
+  osc.stop(now + 0.45);
+}
+
+function tocarPulsoPercusion(ctx: AudioContext, dest: AudioNode, vol: number): void {
+  const now = ctx.currentTime;
+  const dur = 0.09;
+  const bufferSize = Math.max(1, Math.floor(ctx.sampleRate * dur));
+  const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < bufferSize; i++) {
+    data[i] = (Math.random() * 2 - 1) * (1 - i / bufferSize);
+  }
+  const src = ctx.createBufferSource();
+  src.buffer = buffer;
+
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'bandpass';
+  filter.frequency.setValueAtTime(1600, now);
+  filter.Q.setValueAtTime(1.1, now);
+
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.linearRampToValueAtTime(vol, now + 0.005);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+  src.connect(filter);
+  filter.connect(gain);
+  gain.connect(dest);
+  src.start(now);
+  src.stop(now + dur + 0.02);
+}
+
+function tocarAcordeBrass(
+  ctx: AudioContext,
+  dest: AudioNode,
+  freqs: number[],
+  dur: number,
+  vol: number
+): void {
+  const now = ctx.currentTime;
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.setValueAtTime(420, now);
+  filter.frequency.exponentialRampToValueAtTime(1900, now + 0.14);
+  filter.frequency.exponentialRampToValueAtTime(520, now + dur);
+
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.linearRampToValueAtTime(vol, now + 0.055);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+  filter.connect(gain);
+  gain.connect(dest);
+
+  freqs.forEach((f, idx) => {
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(f, now);
+    osc.detune.setValueAtTime((idx - 1) * 8, now);
+    osc.connect(filter);
+    osc.start(now);
+    osc.stop(now + dur + 0.05);
   });
 }
 
@@ -138,6 +226,22 @@ function programarLoopMusica(): void {
     220.0, 329.63, 493.88, 440.0, 392.0, 329.63, 261.63, 246.94,
   ];
 
+  // Progresión épica de Batalla Astral (Dm - Bb - C - A7 con arpegio heroico y timpani)
+  const acordesEpicos: number[][] = [
+    [146.83, 220.0, 293.66, 349.23],
+    [116.54, 174.61, 233.08, 293.66],
+    [130.81, 196.0, 261.63, 329.63],
+    [110.0, 164.81, 220.0, 277.18],
+  ];
+  const melodiaEpica = [
+    293.66, 440.0, 523.25, 587.33, 440.0, 587.33, 698.46, 587.33,
+    466.16, 587.33, 698.46, 783.99, 587.33, 698.46, 587.33, 466.16,
+    523.25, 659.25, 783.99, 880.0, 659.25, 783.99, 659.25, 523.25,
+    440.0, 554.37, 659.25, 880.0, 659.25, 587.33, 554.37, 440.0,
+  ];
+
+  const intervaloMs = musicEsEpica ? 235 : 760;
+
   musicTimerId = window.setInterval(() => {
     if (!musicActivo) return;
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
@@ -145,6 +249,30 @@ function programarLoopMusica(): void {
     if (!ctx || ctx.state !== 'running') return;
 
     const dest = asegurarMusicGain(ctx);
+
+    if (musicEsEpica) {
+      const idxBar = Math.floor(musicStep / 8) % acordesEpicos.length;
+      const posEnBar = musicStep % 8;
+      const nota = melodiaEpica[musicStep % melodiaEpica.length];
+
+      // Arpegio heroico rápido + octava ocasional
+      tocarNotaArpa(ctx, dest, nota, posEnBar % 2 === 0 ? 0.42 : 0.28, posEnBar === 0 ? 0.26 : 0.16);
+      if (posEnBar === 0 || posEnBar === 3 || posEnBar === 6) {
+        tocarTimpani(ctx, dest, acordesEpicos[idxBar][0], posEnBar === 0 ? 0.42 : 0.26);
+      }
+      if (posEnBar === 2 || posEnBar === 4 || posEnBar === 6) {
+        tocarPulsoPercusion(ctx, dest, 0.11);
+      }
+      if (posEnBar === 0) {
+        tocarAcordeBrass(ctx, dest, acordesEpicos[idxBar], 1.45, 0.13);
+      }
+      if (posEnBar === 4) {
+        tocarNotaArpa(ctx, dest, nota * 1.5, 0.52, 0.11);
+      }
+      musicStep += 1;
+      return;
+    }
+
     const patron = musicEsDia ? patronSolar : patronLunar;
     const nota = patron[musicStep % patron.length];
     const esAcento = musicStep % 4 === 0;
@@ -157,13 +285,14 @@ function programarLoopMusica(): void {
       tocarNotaArpa(ctx, dest, nota * 2, 2.4, 0.08);
     }
     musicStep += 1;
-  }, 760);
+  }, intervaloMs);
 }
 
 /** Desbloquea el AudioContext en el primer gesto del usuario y reanuda la música si está activa. */
 export function desbloquearAudio(): void {
   const ctx = obtenerContexto(true);
   if (!ctx) return;
+  const volObjetivo = musicEsEpica ? 0.125 : 0.085;
   if (ctx.state === 'suspended') {
     ctx
       .resume()
@@ -171,10 +300,10 @@ export function desbloquearAudio(): void {
         if (musicActivo && musicMasterGain) {
           const now = ctx.currentTime;
           if (musicPadNodes.length === 0) {
-            iniciarPad(ctx, musicMasterGain, musicEsDia);
+            iniciarPad(ctx, musicMasterGain, musicEsDia, musicEsEpica);
           }
           musicMasterGain.gain.cancelScheduledValues(now);
-          musicMasterGain.gain.setTargetAtTime(0.085, now, 0.35);
+          musicMasterGain.gain.setTargetAtTime(volObjetivo, now, 0.35);
           if (musicTimerId === null) programarLoopMusica();
         }
       })
@@ -182,19 +311,24 @@ export function desbloquearAudio(): void {
   } else if (musicActivo && ctx.state === 'running') {
     const dest = asegurarMusicGain(ctx);
     if (musicPadNodes.length === 0) {
-      iniciarPad(ctx, dest, musicEsDia);
+      iniciarPad(ctx, dest, musicEsDia, musicEsEpica);
     }
     dest.gain.cancelScheduledValues(ctx.currentTime);
-    dest.gain.setTargetAtTime(0.085, ctx.currentTime, 0.35);
+    dest.gain.setTargetAtTime(volObjetivo, ctx.currentTime, 0.35);
     if (musicTimerId === null) programarLoopMusica();
   }
 }
 
 /** Inicia o silencia suavemente la música de fondo procedural medieval-cósmica. */
-export function iniciarMusicaFondo(habilitado: boolean, esDiaTema: boolean): void {
+export function iniciarMusicaFondo(
+  habilitado: boolean,
+  esDiaTema: boolean,
+  esEpica = false
+): void {
   if (typeof window === 'undefined') return;
-  const cambioTema = musicEsDia !== esDiaTema;
+  const cambioTema = musicEsDia !== esDiaTema || musicEsEpica !== esEpica;
   musicEsDia = esDiaTema;
+  musicEsEpica = esEpica;
 
   if (!visibilityListenerAdded && typeof document !== 'undefined') {
     visibilityListenerAdded = true;
@@ -206,7 +340,7 @@ export function iniciarMusicaFondo(habilitado: boolean, esDiaTema: boolean): voi
       if (document.visibilityState === 'hidden') {
         musicMasterGain.gain.setTargetAtTime(0.0001, now, 0.2);
       } else if (musicActivo && ctx.state === 'running') {
-        musicMasterGain.gain.setTargetAtTime(0.085, now, 0.4);
+        musicMasterGain.gain.setTargetAtTime(musicEsEpica ? 0.125 : 0.085, now, 0.4);
       }
     });
   }
@@ -223,12 +357,12 @@ export function iniciarMusicaFondo(habilitado: boolean, esDiaTema: boolean): voi
   const dest = asegurarMusicGain(ctx);
   if (ctx.state === 'running') {
     if (cambioTema || musicPadNodes.length === 0) {
-      iniciarPad(ctx, dest, musicEsDia);
+      iniciarPad(ctx, dest, musicEsDia, musicEsEpica);
     }
     dest.gain.cancelScheduledValues(ctx.currentTime);
-    dest.gain.setTargetAtTime(0.085, ctx.currentTime, 0.45);
-    if (musicTimerId === null) programarLoopMusica();
-  } else if (musicTimerId === null) {
+    dest.gain.setTargetAtTime(musicEsEpica ? 0.125 : 0.085, ctx.currentTime, 0.4);
+    if (cambioTema || musicTimerId === null) programarLoopMusica();
+  } else if (cambioTema || musicTimerId === null) {
     programarLoopMusica();
   }
 }
@@ -237,11 +371,27 @@ export function iniciarMusicaFondo(habilitado: boolean, esDiaTema: boolean): voi
 export function actualizarTemaMusica(esDiaTema: boolean): void {
   if (musicEsDia === esDiaTema) return;
   musicEsDia = esDiaTema;
-  if (!musicActivo) return;
+  if (!musicActivo || musicEsEpica) return;
   const ctx = obtenerContexto(false);
   if (!ctx || ctx.state !== 'running') return;
   const dest = asegurarMusicGain(ctx);
-  iniciarPad(ctx, dest, musicEsDia);
+  iniciarPad(ctx, dest, musicEsDia, false);
+}
+
+/** Activa o desactiva la música orquestal épica durante la Batalla Astral. */
+export function actualizarModoMusicaEpica(epica: boolean): void {
+  if (musicEsEpica === epica) return;
+  musicEsEpica = epica;
+  musicStep = 0;
+  if (!musicActivo) return;
+  const ctx = obtenerContexto(false);
+  if (ctx && ctx.state === 'running') {
+    const dest = asegurarMusicGain(ctx);
+    iniciarPad(ctx, dest, musicEsDia, musicEsEpica);
+    dest.gain.cancelScheduledValues(ctx.currentTime);
+    dest.gain.setTargetAtTime(musicEsEpica ? 0.125 : 0.085, ctx.currentTime, 0.3);
+  }
+  programarLoopMusica();
 }
 
 /** Detiene y limpia la música de fondo sin dejar osciladores ni temporizadores activos. */
@@ -366,7 +516,14 @@ export type SonidoJuego =
   | 'fase'
   | 'sacrificio'
   | 'victoria'
-  | 'derrota';
+  | 'derrota'
+  | 'choque_astral'
+  | 'ppt_golpe'
+  | 'bounce_astral'
+  | 'obstaculo_roto'
+  | 'golpe_astro'
+  | 'poder_astral'
+  | 'explosion_astro';
 
 export function reproducirSonido(sonido: SonidoJuego, habilitado: boolean): void {
   if (!habilitado) return;
@@ -445,6 +602,50 @@ export function reproducirSonido(sonido: SonidoJuego, habilitado: boolean): void
         tono(261.63, 0.34, 'triangle', 0.042, 0.15, undefined, 800);
         tono(220, 0.42, 'sine', 0.044, 0.3);
         tono(146.83, 0.6, 'sine', 0.04, 0.44);
+        break;
+
+      case 'choque_astral':
+        tono(92, 0.36, 'sawtooth', 0.065, 0, 42, 520);
+        ruido(0.28, 1950, 1.8, 0.06, 0.01, 'bandpass');
+        tono(587.33, 0.24, 'triangle', 0.042, 0.02, 293.66, 2400);
+        tono(1174.66, 0.32, 'sine', 0.028, 0.04, 783.99);
+        break;
+
+      case 'ppt_golpe':
+        tono(110, 0.32, 'triangle', 0.08, 0, 44);
+        ruido(0.2, 2800, 2.4, 0.055, 0.01, 'bandpass');
+        tono(440, 0.22, 'sawtooth', 0.036, 0.02, 880, 2200);
+        tono(880, 0.36, 'sine', 0.028, 0.09);
+        break;
+
+      case 'bounce_astral':
+        tono(260, 0.11, 'triangle', 0.05, 0, 420);
+        tono(520, 0.09, 'sine', 0.03, 0.015, 760);
+        break;
+
+      case 'obstaculo_roto':
+        tono(320, 0.13, 'sawtooth', 0.035, 0, 140, 1800);
+        ruido(0.11, 2400, 2.2, 0.045, 0, 'bandpass');
+        tono(960, 0.16, 'sine', 0.022, 0.02, 620);
+        break;
+
+      case 'golpe_astro':
+        tono(196, 0.18, 'triangle', 0.065, 0, 98);
+        tono(587.33, 0.22, 'sine', 0.04, 0.01, 880);
+        ruido(0.09, 3200, 2.8, 0.035, 0, 'highpass');
+        break;
+
+      case 'poder_astral':
+        tono(330, 0.22, 'triangle', 0.045, 0, 660);
+        tono(659.25, 0.28, 'sine', 0.035, 0.04, 1174.66);
+        tono(987.77, 0.3, 'sine', 0.02, 0.08);
+        break;
+
+      case 'explosion_astro':
+        tono(88, 0.9, 'sawtooth', 0.08, 0, 28, 520);
+        ruido(0.75, 920, 0.8, 0.085, 0, 'lowpass');
+        tono(440, 0.55, 'triangle', 0.045, 0.05, 110, 1600);
+        tono(880, 0.72, 'sine', 0.03, 0.08, 220);
         break;
     }
   } catch {

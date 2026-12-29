@@ -382,7 +382,7 @@ export const CardView: React.FC<CardViewProps> = ({
 
   const textoEfectoCorto =
     def.tipo === 'hada'
-      ? 'Entra + 2 daño (1+1)'
+      ? 'Voladora · 2/1+1 · +2 PV'
       : def.tipo === 'tributo'
         ? def.id === 'aumento'
           ? `+${REGLAS.valorAumento} Ataque`
@@ -400,11 +400,11 @@ export const CardView: React.FC<CardViewProps> = ({
           : def.id === 'orin'
             ? 'Martillo · +3 vs Def'
             : def.id === 'resucitadora'
-              ? 'Revive aliados'
+              ? 'Voladora · Duerme / +3 PV'
               : def.id === 'lancero'
-                ? 'Une 2 → 6 (3+3)'
+                ? 'Lluvia 2 fila · 6 / 3+3'
                 : def.id === 'guardian'
-                  ? 'Cubre: 6 PV'
+                  ? 'Cubre 6 PV / Presta +3'
                   : null;
 
   const iconoTipo =

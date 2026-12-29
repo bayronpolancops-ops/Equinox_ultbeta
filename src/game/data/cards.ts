@@ -17,7 +17,7 @@ export const CARTAS: Record<IdCarta, DefinicionCarta> = {
     coste: 1,
     ataque: 2,
     pv: 3,
-    descripcion: 'Arquero hermano de dos flechas (2 daño). Superpón 2 arqueros (mismo carril o adyacente) para formar Arqueros gemelos: 6 de daño (o 3 y 3).',
+    descripcion: 'Arquero (a distancia, alcanza voladoras). Fusiona 2 arqueros (en campo o directo desde tu mano) para formar Arqueros gemelos permanentes: 6 de daño, 3 y 3 o Lluvia de flechas (2 de daño a todo un carril).',
     copiasEnMazo: 6,
   },
   guardian: {
@@ -57,7 +57,7 @@ export const CARTAS: Record<IdCarta, DefinicionCarta> = {
     coste: 3,
     ataque: 1,
     pv: 4,
-    descripcion: 'Sacerdotisa estelar (Aurelia solar / Selena lunar). Habilidad (1h): revive 1 soldado completo o 2 con la mitad de PV; duerme.',
+    descripcion: 'Hada voladora (Aurelia solar / Selena lunar). Solo unidades a distancia la dañan. Habilidad (1h): duerme 1 enemigo (2R) o duerme 1 aliado (1R) para curarlo +3 PV.',
     copiasEnMazo: 1,
   },
   muralla: {
@@ -130,7 +130,7 @@ export const CARTAS: Record<IdCarta, DefinicionCarta> = {
     pv: 2,
     valorBendicion: 2,
     objetivosHada: 2,
-    descripcion: 'Hada Solar (Mia): entra al campo (1 ATQ / 2 PV). Elige infligir 2 a un enemigo, 1+1 a dos enemigos o no atacar.',
+    descripcion: 'Hada Solar voladora (Mia): solo unidades a distancia la dañan. Al entrar: 2 daño a 1 enemigo, 1+1 a 2 o solo colócala en su carril. En campo (1h): cura +2 PV a un aliado.',
     copiasEnMazo: 2,
   },
   brisol: {
@@ -143,7 +143,7 @@ export const CARTAS: Record<IdCarta, DefinicionCarta> = {
     pv: 2,
     valorBendicion: 2,
     objetivosHada: 2,
-    descripcion: 'Hada Solar (Lua): entra al campo (1 ATQ / 2 PV). Elige infligir 2 a un enemigo, 1+1 a dos enemigos o no atacar.',
+    descripcion: 'Hada Solar voladora (Lua): solo unidades a distancia la dañan. Al entrar: 2 daño a 1 enemigo, 1+1 a 2 o solo colócala en su carril. En campo (1h): cura +2 PV a un aliado.',
     copiasEnMazo: 2,
   },
   nyra: {
@@ -156,7 +156,7 @@ export const CARTAS: Record<IdCarta, DefinicionCarta> = {
     pv: 2,
     valorBendicion: 2,
     objetivosHada: 2,
-    descripcion: 'Hada Lunar (Midna): entra al campo (1 ATQ / 2 PV). Elige infligir 2 a un enemigo, 1+1 a dos enemigos o no atacar.',
+    descripcion: 'Hada Lunar voladora (Midna): solo unidades a distancia la dañan. Al entrar: 2 daño a 1 enemigo, 1+1 a 2 o solo colócala en su carril. En campo (1h): cura +2 PV a un aliado.',
     copiasEnMazo: 2,
   },
   lunet: {
@@ -169,7 +169,7 @@ export const CARTAS: Record<IdCarta, DefinicionCarta> = {
     pv: 2,
     valorBendicion: 2,
     objetivosHada: 2,
-    descripcion: 'Hada Lunar (Nina): entra al campo (1 ATQ / 2 PV). Elige infligir 2 a un enemigo, 1+1 a dos enemigos o no atacar.',
+    descripcion: 'Hada Lunar voladora (Nina): solo unidades a distancia la dañan. Al entrar: 2 daño a 1 enemigo, 1+1 a 2 o solo colócala en su carril. En campo (1h): cura +2 PV a un aliado.',
     copiasEnMazo: 2,
   },
   aumento: {

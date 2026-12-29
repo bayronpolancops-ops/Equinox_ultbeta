@@ -97,59 +97,175 @@ export function createArenaFloorMaps(faseOrEsDia: number | boolean): ArenaFloorM
             };
 
   // Base rugosa mate (tierra/hierba)
-  bCtx.fillStyle = '#606060';
+  bCtx.fillStyle = '#5c5c5c';
   bCtx.fillRect(0, 0, size, size);
-  rCtx.fillStyle = '#d4d4d4';
+  rCtx.fillStyle = '#dedede';
   rCtx.fillRect(0, 0, size, size);
 
   // Fondo de pradera natural dividido en territorio Solar (sur) / Lunar (norte)
   const bg = ctx.createLinearGradient(0, 0, 0, size);
   bg.addColorStop(0, pal.bg[0]);
-  bg.addColorStop(0.42, pal.bg[1]);
+  bg.addColorStop(0.38, pal.bg[1]);
   bg.addColorStop(0.5, pal.bg[2]);
-  bg.addColorStop(0.58, pal.bg[3]);
+  bg.addColorStop(0.62, pal.bg[3]);
   bg.addColorStop(1, pal.bg[4]);
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, size, size);
 
-  // Parches orgánicos de musgo, hierba y tierra desgastada
-  for (let i = 0; i < 420; i++) {
+  // Variación tonal fBm por bloques grandes y medios (suelo orgánico y sombreado realista)
+  for (let i = 0; i < 640; i++) {
     const px = hash2d(i, 1) * size;
     const py = hash2d(i, 2) * size;
-    const rad = 18 + hash2d(i, 3) * 58;
+    const rad = 14 + hash2d(i, 3) * 72;
     const north = py < size * 0.48;
-    const light = hash2d(i, 4) > 0.45;
-    ctx.fillStyle = north
+    const light = hash2d(i, 4) > 0.48;
+    const col = north
       ? light
         ? pal.patchN[0]
         : pal.patchN[1]
       : light
         ? pal.patchS[0]
         : pal.patchS[1];
+    const g = ctx.createRadialGradient(px, py, rad * 0.1, px, py, rad);
+    g.addColorStop(0, col);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
     ctx.beginPath();
-    ctx.ellipse(px, py, rad, rad * 0.72, hash2d(i, 5) * Math.PI, 0, Math.PI * 2);
+    ctx.ellipse(px, py, rad, rad * (0.64 + hash2d(i, 6) * 0.36), hash2d(i, 5) * Math.PI, 0, Math.PI * 2);
     ctx.fill();
+
+    // Relieve orgánico suave en bumpMap
+    const bv = light ? 112 : 76;
+    bCtx.fillStyle = `rgba(${bv},${bv},${bv},0.16)`;
+    bCtx.beginPath();
+    bCtx.ellipse(px, py, rad * 0.8, rad * 0.65, hash2d(i, 5) * Math.PI, 0, Math.PI * 2);
+    bCtx.fill();
   }
 
-  // Briznas sutiles y textura orgánica
-  for (let i = 0; i < 1600; i++) {
+  // Guijarros, motas minerales y micro-relieve de tierra natural
+  for (let i = 0; i < 2400; i++) {
+    const px = hash2d(i, 21) * size;
+    const py = hash2d(i, 22) * size;
+    const rr = 0.8 + hash2d(i, 23) * 2.4;
+    const bright = hash2d(i, 24) > 0.5;
+    ctx.fillStyle = bright
+      ? esDia ? 'rgba(218, 200, 152, 0.22)' : 'rgba(176, 194, 230, 0.18)'
+      : 'rgba(18, 16, 14, 0.24)';
+    ctx.beginPath();
+    ctx.arc(px, py, rr, 0, Math.PI * 2);
+    ctx.fill();
+
+    const br = bright ? 168 : 66;
+    bCtx.fillStyle = `rgb(${br},${br},${br})`;
+    bCtx.fillRect(px, py, Math.max(1.5, rr), Math.max(1.5, rr));
+  }
+
+  // Briznas sutiles en capas de luz y sombra (hierba natural)
+  for (let i = 0; i < 2600; i++) {
     const bx = hash2d(i, 11) * size;
     const by = hash2d(i, 12) * size;
-    const h = 4 + hash2d(i, 13) * 8;
-    ctx.strokeStyle = by < size * 0.48 ? pal.grassN : pal.grassS;
-    ctx.lineWidth = 1.2;
+    if (by > size * 0.435 && by < size * 0.565) continue;
+    const h = 4 + hash2d(i, 13) * 10;
+    const lean = (hash2d(i, 14) - 0.5) * 5;
+    ctx.strokeStyle = i % 3 === 0 ? 'rgba(12, 22, 12, 0.22)' : by < size * 0.48 ? pal.grassN : pal.grassS;
+    ctx.lineWidth = i % 4 === 0 ? 1.5 : 1.05;
     ctx.beginPath();
     ctx.moveTo(bx, by);
-    ctx.lineTo(bx + (hash2d(i, 14) - 0.5) * 4, by - h);
+    ctx.lineTo(bx + lean, by - h);
     ctx.stroke();
 
-    bCtx.fillStyle = hash2d(i, 15) > 0.5 ? '#7c7c7c' : '#4a4a4a';
-    bCtx.fillRect(bx, by, 3, 3);
+    bCtx.fillStyle = hash2d(i, 15) > 0.5 ? '#888888' : '#4a4a4a';
+    bCtx.fillRect(bx, by, 2.5, 2.5);
   }
 
   // === 3 CARRILES CENTRALES CON ADOQUÍN DE PIEDRA (entre río y plazas del pueblo) ===
   const lanesX = [size * 0.276, size * 0.5, size * 0.724];
-  const laneWidth = 108;
+  const laneWidth = 112;
+
+  // Helper para dibujar una losa de piedra realista con bisel, veta y grieta ocasional
+  const drawRealisticStone = (
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    base: number[],
+    seedA: number,
+    seedB: number,
+    alpha = 0.94
+  ) => {
+    const n = hash2d(seedA, seedB);
+    const shade = 0.78 + n * 0.34;
+    const R = Math.min(255, Math.round(base[0] * shade));
+    const G = Math.min(255, Math.round(base[1] * shade));
+    const B = Math.min(255, Math.round(base[2] * shade));
+
+    // Sombra de mortero profunda
+    ctx.fillStyle = 'rgba(12, 10, 14, 0.58)';
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, 4);
+    ctx.fill();
+
+    // Superficie biselada con gradiente sutil
+    const sg = ctx.createLinearGradient(x, y, x + w, y + h);
+    sg.addColorStop(0, `rgba(${Math.min(255, R + 22)},${Math.min(255, G + 20)},${Math.min(255, B + 18)},${alpha})`);
+    sg.addColorStop(0.55, `rgba(${R},${G},${B},${alpha})`);
+    sg.addColorStop(1, `rgba(${Math.max(0, R - 26)},${Math.max(0, G - 26)},${Math.max(0, B - 22)},${alpha})`);
+    ctx.fillStyle = sg;
+    ctx.beginPath();
+    ctx.roundRect(x + 1.5, y + 1.5, w - 3, h - 3, 3.5);
+    ctx.fill();
+
+    // Veta mineral / desgaste superficial
+    if (n > 0.35) {
+      ctx.fillStyle = n > 0.68 ? 'rgba(255,250,235,0.09)' : 'rgba(16,14,18,0.11)';
+      ctx.beginPath();
+      ctx.ellipse(x + w * (0.25 + n * 0.5), y + h * 0.5, w * 0.28, h * 0.2, n * Math.PI, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Grieta capilar ocasional
+    if (n > 0.8) {
+      ctx.strokeStyle = 'rgba(18, 16, 20, 0.42)';
+      ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      ctx.moveTo(x + w * 0.2, y + h * 0.25);
+      ctx.lineTo(x + w * 0.48, y + h * 0.52);
+      ctx.lineTo(x + w * 0.72, y + h * 0.44);
+      ctx.stroke();
+
+      bCtx.strokeStyle = '#383838';
+      bCtx.lineWidth = 1.2;
+      bCtx.beginPath();
+      bCtx.moveTo(x + w * 0.2, y + h * 0.25);
+      bCtx.lineTo(x + w * 0.48, y + h * 0.52);
+      bCtx.stroke();
+    }
+
+    // Musgo discreto en juntas exteriores
+    if (n < 0.22) {
+      ctx.fillStyle = esDia ? 'rgba(66, 98, 48, 0.42)' : 'rgba(42, 68, 92, 0.36)';
+      ctx.beginPath();
+      ctx.arc(x + 3, y + h - 3, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Bump & roughness contrastados (piedra lisa elevada vs mortero mate hundido)
+    bCtx.fillStyle = '#343434';
+    bCtx.fillRect(x - 0.5, y - 0.5, w + 1, h + 1);
+    const bVal = Math.round(158 + n * 68);
+    bCtx.fillStyle = `rgb(${bVal},${bVal},${bVal})`;
+    bCtx.beginPath();
+    bCtx.roundRect(x + 1.5, y + 1.5, w - 3, h - 3, 3.5);
+    bCtx.fill();
+
+    rCtx.fillStyle = '#efefef';
+    rCtx.fillRect(x, y, w, h);
+    const rVal = Math.round(122 + (1 - n) * 58);
+    rCtx.fillStyle = `rgb(${rVal},${rVal},${rVal})`;
+    rCtx.beginPath();
+    rCtx.roundRect(x + 1.5, y + 1.5, w - 3, h - 3, 3.5);
+    rCtx.fill();
+  };
 
   // Sector de plaza adoquinada del pueblo (EXCLUSIVAMENTE en la franja de edificios)
   const drawVillagePlaza = (topY: number, botY: number, isNorth: boolean) => {
@@ -158,20 +274,19 @@ export function createArenaFloorMaps(faseOrEsDia: number | boolean): ArenaFloorM
     const ph = botY - topY;
     const plazaGrad = ctx.createLinearGradient(0, topY, 0, botY);
     if (isNorth) {
-      plazaGrad.addColorStop(0, esDia ? 'rgba(130, 128, 138, 0.92)' : 'rgba(92, 96, 138, 0.9)');
-      plazaGrad.addColorStop(1, esDia ? 'rgba(116, 114, 126, 0.88)' : 'rgba(76, 80, 122, 0.86)');
+      plazaGrad.addColorStop(0, esDia ? 'rgba(98, 98, 108, 0.94)' : 'rgba(64, 68, 104, 0.92)');
+      plazaGrad.addColorStop(1, esDia ? 'rgba(84, 84, 94, 0.92)' : 'rgba(52, 56, 92, 0.9)');
     } else {
-      plazaGrad.addColorStop(0, esDia ? 'rgba(164, 138, 104, 0.9)' : 'rgba(96, 100, 146, 0.88)');
-      plazaGrad.addColorStop(1, esDia ? 'rgba(148, 122, 90, 0.94)' : 'rgba(84, 88, 130, 0.92)');
+      plazaGrad.addColorStop(0, esDia ? 'rgba(132, 108, 78, 0.94)' : 'rgba(70, 74, 114, 0.92)');
+      plazaGrad.addColorStop(1, esDia ? 'rgba(116, 92, 66, 0.96)' : 'rgba(58, 62, 100, 0.94)');
     }
     ctx.save();
     ctx.beginPath();
-    ctx.roundRect(px, topY, pw, ph, 22);
+    ctx.roundRect(px, topY, pw, ph, 20);
     ctx.clip();
     ctx.fillStyle = plazaGrad;
     ctx.fillRect(px, topY, pw, ph);
 
-    // Adoquinado fino exclusivo del pueblo
     const rows = 5;
     const cols = 16;
     const rh = ph / rows;
@@ -180,32 +295,34 @@ export function createArenaFloorMaps(faseOrEsDia: number | boolean): ArenaFloorM
     for (let r = 0; r < rows; r++) {
       const off = r % 2 === 0 ? 0 : cw * 0.48;
       for (let c = -1; c <= cols; c++) {
-        const sx = px + c * cw + off;
-        const sy = topY + r * rh;
-        const n = hash2d(r * 31 + (isNorth ? 7 : 19), c * 17);
-        const sh = 0.82 + n * 0.3;
-        ctx.fillStyle = `rgba(${Math.round(base[0] * sh)},${Math.round(base[1] * sh)},${Math.round(base[2] * sh)},0.82)`;
-        ctx.beginPath();
-        ctx.roundRect(sx + 2, sy + 2, cw - 4, rh - 4, 4);
-        ctx.fill();
-
-        const bVal = Math.round(148 + n * 52);
-        bCtx.fillStyle = `rgb(${bVal},${bVal},${bVal})`;
-        bCtx.fillRect(sx + 2, sy + 2, cw - 4, rh - 4);
-        rCtx.fillStyle = '#9a9a9a';
-        rCtx.fillRect(sx + 2, sy + 2, cw - 4, rh - 4);
+        drawRealisticStone(
+          px + c * cw + off + 1.5,
+          topY + r * rh + 1.5,
+          cw - 3,
+          rh - 3,
+          base,
+          r * 31 + (isNorth ? 7 : 19),
+          c * 17,
+          0.9
+        );
       }
     }
     ctx.restore();
 
-    // Borde de piedra labrada alrededor de la plaza del pueblo
+    // Bordillo doble metálico/piedra labrada alrededor de la plaza
     ctx.strokeStyle = isNorth
-      ? (esDia ? 'rgba(205, 198, 188, 0.55)' : 'rgba(165, 180, 232, 0.55)')
-      : (esDia ? 'rgba(232, 196, 128, 0.65)' : 'rgba(165, 180, 232, 0.55)');
-    ctx.lineWidth = 4;
+      ? (esDia ? 'rgba(210, 202, 192, 0.65)' : 'rgba(176, 190, 240, 0.62)')
+      : (esDia ? 'rgba(232, 192, 118, 0.72)' : 'rgba(176, 190, 240, 0.62)');
+    ctx.lineWidth = 4.5;
     ctx.beginPath();
-    ctx.roundRect(px, topY, pw, ph, 22);
+    ctx.roundRect(px, topY, pw, ph, 20);
     ctx.stroke();
+
+    rCtx.strokeStyle = '#626262';
+    rCtx.lineWidth = 5;
+    rCtx.beginPath();
+    rCtx.roundRect(px, topY, pw, ph, 20);
+    rCtx.stroke();
   };
 
   // === JARDINES REALES DETRÁS DE LOS EDIFICIOS Y CASTILLOS ===
@@ -213,32 +330,32 @@ export function createArenaFloorMaps(faseOrEsDia: number | boolean): ArenaFloorM
     const h = botY - topY;
     const gGrad = ctx.createLinearGradient(0, topY, 0, botY);
     if (fase === 0 || fase === 2) {
-      gGrad.addColorStop(0, isNorth ? '#255442' : '#2f6a3e');
-      gGrad.addColorStop(1, isNorth ? '#356b4d' : '#408245');
+      gGrad.addColorStop(0, isNorth ? '#204b3a' : '#285e36');
+      gGrad.addColorStop(1, isNorth ? '#2f6145' : '#38743c');
     } else if (fase === 1) {
-      gGrad.addColorStop(0, '#1e274f');
-      gGrad.addColorStop(1, '#2a3566');
+      gGrad.addColorStop(0, '#1a2348');
+      gGrad.addColorStop(1, '#25305e');
     } else {
-      gGrad.addColorStop(0, '#0f2540');
-      gGrad.addColorStop(1, '#193b5e');
+      gGrad.addColorStop(0, '#0d2038');
+      gGrad.addColorStop(1, '#163354');
     }
     ctx.fillStyle = gGrad;
     ctx.fillRect(0, topY, size, h);
 
     // Franjas de césped cuidado de jardín
-    const stripes = 16;
+    const stripes = 18;
     const sw = size / stripes;
     for (let i = 0; i < stripes; i++) {
       if (i % 2 === 0) {
-        ctx.fillStyle = esDia ? 'rgba(255,255,220,0.05)' : 'rgba(165,205,255,0.055)';
+        ctx.fillStyle = esDia ? 'rgba(255,255,220,0.055)' : 'rgba(165,205,255,0.06)';
         ctx.fillRect(i * sw, topY, sw, h);
       }
     }
 
-    // Parterres de flores y senderos de losas suaves hacia el centro
+    // Sendero central de losas hacia el castillo
     const midY = (topY + botY) / 2;
-    ctx.strokeStyle = esDia ? 'rgba(220, 206, 174, 0.55)' : 'rgba(180, 202, 238, 0.45)';
-    ctx.lineWidth = 10;
+    ctx.strokeStyle = esDia ? 'rgba(220, 206, 174, 0.58)' : 'rgba(180, 202, 238, 0.48)';
+    ctx.lineWidth = 11;
     ctx.beginPath();
     ctx.moveTo(size * 0.5, isNorth ? botY : topY);
     ctx.lineTo(size * 0.5, midY);
@@ -248,20 +365,24 @@ export function createArenaFloorMaps(faseOrEsDia: number | boolean): ArenaFloorM
     const flowerPalette = esDia
       ? ['#fde047', '#fb7185', '#f8fafc', '#fbbf24']
       : ['#c4b5fd', '#7dd3fc', '#f0abfc', '#e2e8f0'];
-    for (let i = 0; i < 62; i++) {
+    for (let i = 0; i < 68; i++) {
       const side = i % 2 === 0 ? 1 : -1;
       const fx = size * 0.5 + side * (95 + hash2d(i, 71) * (size * 0.36));
       const fy = topY + 12 + hash2d(i, 72) * (h - 24);
+      ctx.fillStyle = 'rgba(0,0,0,0.28)';
+      ctx.beginPath();
+      ctx.arc(fx + 1.2, fy + 1.4, 3.6 + hash2d(i, 73) * 2.2, 0, Math.PI * 2);
+      ctx.fill();
       ctx.fillStyle = flowerPalette[i % flowerPalette.length];
       ctx.beginPath();
-      ctx.arc(fx, fy, 3.2 + hash2d(i, 73) * 2.5, 0, Math.PI * 2);
+      ctx.arc(fx, fy, 3.0 + hash2d(i, 73) * 2.2, 0, Math.PI * 2);
       ctx.fill();
     }
 
     // Borde verde oscuro de seto
-    ctx.fillStyle = esDia ? 'rgba(24, 62, 38, 0.48)' : 'rgba(15, 28, 56, 0.5)';
-    ctx.fillRect(0, isNorth ? botY - 8 : topY, size, 8);
-    rCtx.fillStyle = '#e0e0e0';
+    ctx.fillStyle = esDia ? 'rgba(20, 54, 32, 0.55)' : 'rgba(12, 24, 50, 0.56)';
+    ctx.fillRect(0, isNorth ? botY - 9 : topY, size, 9);
+    rCtx.fillStyle = '#e5e5e5';
     rCtx.fillRect(0, topY, size, h);
   };
 
@@ -274,21 +395,34 @@ export function createArenaFloorMaps(faseOrEsDia: number | boolean): ArenaFloorM
   drawVillagePlaza(size * 0.775, size * 0.89, false);
 
   lanesX.forEach((lx, laneIdx) => {
-    const edgeGrad = ctx.createLinearGradient(lx - laneWidth * 0.7, 0, lx + laneWidth * 0.7, 0);
-    edgeGrad.addColorStop(0, 'rgba(30,22,14,0)');
-    edgeGrad.addColorStop(0.22, 'rgba(18,14,12,0.44)');
-    edgeGrad.addColorStop(0.5, esDia ? 'rgba(226,204,158,0.22)' : 'rgba(182,196,238,0.18)');
-    edgeGrad.addColorStop(0.78, 'rgba(18,14,12,0.44)');
-    edgeGrad.addColorStop(1, 'rgba(30,22,14,0)');
+    // Sombra de desgaste lateral + camino apisonado bajo las losas
+    const edgeGrad = ctx.createLinearGradient(lx - laneWidth * 0.78, 0, lx + laneWidth * 0.78, 0);
+    edgeGrad.addColorStop(0, 'rgba(22,16,10,0)');
+    edgeGrad.addColorStop(0.2, 'rgba(16,12,10,0.52)');
+    edgeGrad.addColorStop(0.5, esDia ? 'rgba(222,198,150,0.28)' : 'rgba(176,190,236,0.22)');
+    edgeGrad.addColorStop(0.8, 'rgba(16,12,10,0.52)');
+    edgeGrad.addColorStop(1, 'rgba(22,16,10,0)');
     ctx.fillStyle = edgeGrad;
-    ctx.fillRect(lx - laneWidth * 0.7, size * 0.22, laneWidth * 1.4, size * 0.56);
+    ctx.fillRect(lx - laneWidth * 0.78, size * 0.22, laneWidth * 1.56, size * 0.56);
 
-    // Bordillos dorados/plateados estilizados con doble moldura en cada carril
-    ctx.fillStyle = esDia ? 'rgba(244, 204, 124, 0.62)' : 'rgba(196, 181, 253, 0.56)';
-    ctx.fillRect(lx - laneWidth / 2 - 6, size * 0.225, 6, size * 0.223);
-    ctx.fillRect(lx + laneWidth / 2, size * 0.225, 6, size * 0.223);
-    ctx.fillRect(lx - laneWidth / 2 - 6, size * 0.552, 6, size * 0.223);
-    ctx.fillRect(lx + laneWidth / 2, size * 0.552, 6, size * 0.223);
+    // Bordillos metálicos bronce/plata con doble moldura biselada
+    const kerbCol = esDia ? 'rgba(232, 188, 102, 0.78)' : 'rgba(186, 174, 242, 0.68)';
+    const kerbDark = esDia ? 'rgba(92, 58, 18, 0.72)' : 'rgba(46, 36, 98, 0.75)';
+    [
+      [lx - laneWidth / 2 - 7, size * 0.225, size * 0.223],
+      [lx + laneWidth / 2, size * 0.225, size * 0.223],
+      [lx - laneWidth / 2 - 7, size * 0.552, size * 0.223],
+      [lx + laneWidth / 2, size * 0.552, size * 0.223],
+    ].forEach(([kx, ky, kh]) => {
+      ctx.fillStyle = kerbDark;
+      ctx.fillRect(kx - 1, ky, 9, kh);
+      ctx.fillStyle = kerbCol;
+      ctx.fillRect(kx + 1, ky, 5, kh);
+      rCtx.fillStyle = '#4e4e4e';
+      rCtx.fillRect(kx, ky, 7, kh);
+      bCtx.fillStyle = '#e0e0e0';
+      bCtx.fillRect(kx, ky, 7, kh);
+    });
 
     const rows = 18;
     const cols = 4;
@@ -302,61 +436,79 @@ export function createArenaFloorMaps(faseOrEsDia: number | boolean): ArenaFloorM
       const offset = r % 2 === 0 ? 0 : cw * 0.42;
       for (let c = 0; c < cols; c++) {
         const x = lx - laneWidth / 2 + c * cw + offset - cw * 0.18;
-        const w = cw - 5;
-        const h = rh - 5;
-        const n = hash2d(r * 13 + laneIdx * 97, c * 7);
-        const shade = 0.87 + n * 0.24;
         const base = y < size * 0.5 ? pal.roadN : pal.roadS;
-        const R = Math.round(base[0] * shade);
-        const G = Math.round(base[1] * shade);
-        const B = Math.round(base[2] * shade);
-        ctx.fillStyle = `rgba(${R},${G},${B},0.92)`;
-        ctx.beginPath();
-        ctx.roundRect(x + 2, y + 2, w, h, 4);
-        ctx.fill();
-
-        const bVal = Math.round(145 + n * 55);
-        bCtx.fillStyle = `rgb(${bVal},${bVal},${bVal})`;
-        bCtx.beginPath();
-        bCtx.roundRect(x + 2, y + 2, w, h, 4);
-        bCtx.fill();
-
-        rCtx.fillStyle = '#999999';
-        rCtx.beginPath();
-        rCtx.roundRect(x + 2, y + 2, w, h, 4);
-        rCtx.fill();
+        drawRealisticStone(
+          x + 1.5,
+          y + 1.5,
+          cw - 4,
+          rh - 4,
+          base,
+          r * 13 + laneIdx * 97,
+          c * 7,
+          0.95
+        );
       }
     }
 
-    // Inlay central astral y pequeños rombos dorados/violetas a lo largo del camino
-    const stripColor = esDia ? 'rgba(255, 226, 146, 0.36)' : 'rgba(216, 180, 254, 0.38)';
+    // Inlay central astral bronceado/violeta pulido (baja rugosidad)
+    const stripColor = esDia ? 'rgba(246, 206, 118, 0.52)' : 'rgba(210, 178, 252, 0.52)';
     ctx.fillStyle = stripColor;
-    ctx.fillRect(lx - 2, size * 0.23, 4, size * 0.212);
-    ctx.fillRect(lx - 2, size * 0.558, 4, size * 0.212);
+    ctx.fillRect(lx - 2.5, size * 0.23, 5, size * 0.212);
+    ctx.fillRect(lx - 2.5, size * 0.558, 5, size * 0.212);
+    rCtx.fillStyle = '#404040';
+    rCtx.fillRect(lx - 2.5, size * 0.23, 5, size * 0.212);
+    rCtx.fillRect(lx - 2.5, size * 0.558, 5, size * 0.212);
+
     [0.29, 0.37, 0.63, 0.71].forEach((ry) => {
       const cy = size * ry;
       ctx.save();
       ctx.translate(lx, cy);
       ctx.rotate(Math.PI / 4);
-      ctx.fillStyle = esDia ? 'rgba(255, 224, 130, 0.72)' : 'rgba(216, 180, 254, 0.74)';
-      ctx.fillRect(-7, -7, 14, 14);
-      ctx.strokeStyle = esDia ? 'rgba(120, 62, 16, 0.65)' : 'rgba(76, 29, 149, 0.75)';
+      ctx.fillStyle = esDia ? 'rgba(255, 224, 130, 0.86)' : 'rgba(216, 180, 254, 0.86)';
+      ctx.fillRect(-7.5, -7.5, 15, 15);
+      ctx.strokeStyle = esDia ? 'rgba(110, 56, 12, 0.78)' : 'rgba(68, 24, 138, 0.82)';
       ctx.lineWidth = 2;
-      ctx.strokeRect(-7, -7, 14, 14);
+      ctx.strokeRect(-7.5, -7.5, 15, 15);
       ctx.restore();
     });
   });
 
-  // === RIBERAS ARENOSAS Y LECHO DEL RÍO MÁGICO ===
+  // === RIBERAS HÚMEDAS OSCURECIDAS Y LECHO DEL RÍO MÁGICO ===
   const riverTop = size * 0.448;
   const riverBot = size * 0.552;
-  const bankGrad = ctx.createLinearGradient(0, riverTop - 22, 0, riverBot + 22);
-  bankGrad.addColorStop(0, 'rgba(138, 118, 86, 0)');
-  bankGrad.addColorStop(0.14, pal.bank);
-  bankGrad.addColorStop(0.86, pal.bank);
-  bankGrad.addColorStop(1, 'rgba(138, 118, 86, 0)');
+  const bankGrad = ctx.createLinearGradient(0, riverTop - 30, 0, riverBot + 30);
+  bankGrad.addColorStop(0, 'rgba(30, 22, 18, 0)');
+  bankGrad.addColorStop(0.14, 'rgba(22, 18, 28, 0.42)');
+  bankGrad.addColorStop(0.24, pal.bank);
+  bankGrad.addColorStop(0.76, pal.bank);
+  bankGrad.addColorStop(0.86, 'rgba(22, 18, 28, 0.42)');
+  bankGrad.addColorStop(1, 'rgba(30, 22, 18, 0)');
   ctx.fillStyle = bankGrad;
-  ctx.fillRect(0, riverTop - 22, size, riverBot - riverTop + 44);
+  ctx.fillRect(0, riverTop - 30, size, riverBot - riverTop + 60);
+
+  // Zona húmeda más brillante en roughnessMap en las riberas
+  rCtx.fillStyle = '#6b6b6b';
+  rCtx.fillRect(0, riverTop - 16, size, 18);
+  rCtx.fillRect(0, riverBot - 2, size, 18);
+
+  // Guijarros redondeados húmedos en ambas orillas
+  for (let i = 0; i < 140; i++) {
+    const px = hash2d(i, 81) * size;
+    const isTop = i % 2 === 0;
+    const py = isTop
+      ? riverTop - 12 + hash2d(i, 82) * 18
+      : riverBot - 6 + hash2d(i, 82) * 18;
+    const rx = 2.5 + hash2d(i, 83) * 5.2;
+    const ry = 2.0 + hash2d(i, 84) * 3.6;
+    ctx.fillStyle = i % 3 === 0 ? 'rgba(130, 122, 146, 0.65)' : 'rgba(64, 58, 78, 0.72)';
+    ctx.beginPath();
+    ctx.ellipse(px, py, rx, ry, hash2d(i, 85) * Math.PI, 0, Math.PI * 2);
+    ctx.fill();
+    bCtx.fillStyle = '#b4b4b4';
+    bCtx.beginPath();
+    bCtx.ellipse(px, py, rx, ry, hash2d(i, 85) * Math.PI, 0, Math.PI * 2);
+    bCtx.fill();
+  }
 
   const waterGrad = ctx.createLinearGradient(0, riverTop, 0, riverBot);
   waterGrad.addColorStop(0, pal.water[0]);
@@ -367,27 +519,33 @@ export function createArenaFloorMaps(faseOrEsDia: number | boolean): ArenaFloorM
   ctx.fillStyle = waterGrad;
   ctx.fillRect(0, riverTop, size, riverBot - riverTop);
 
-  // Cáusticas / ondas suaves de lecho
-  for (let i = 0; i < 64; i++) {
+  // Cáusticas / ondas suaves en doble capa para profundidad real
+  for (let i = 0; i < 92; i++) {
     const rx = hash2d(i, 41) * size;
-    const ry = riverTop + 10 + hash2d(i, 42) * (riverBot - riverTop - 20);
-    const rw = 26 + hash2d(i, 43) * 58;
+    const ry = riverTop + 8 + hash2d(i, 42) * (riverBot - riverTop - 16);
+    const rw = 22 + hash2d(i, 43) * 74;
     ctx.strokeStyle = pal.caustic;
-    ctx.lineWidth = 2.2;
+    ctx.lineWidth = i % 3 === 0 ? 2.8 : 1.6;
     ctx.beginPath();
     ctx.moveTo(rx, ry);
-    ctx.quadraticCurveTo(rx + rw * 0.5, ry - 4, rx + rw, ry);
+    ctx.quadraticCurveTo(rx + rw * 0.5, ry - 4.5, rx + rw, ry);
     ctx.stroke();
   }
-  rCtx.fillStyle = '#222222';
+  rCtx.fillStyle = '#202020';
   rCtx.fillRect(0, riverTop, size, riverBot - riverTop);
-  bCtx.fillStyle = '#2e2e2e';
+  bCtx.fillStyle = '#282828';
   bCtx.fillRect(0, riverTop, size, riverBot - riverTop);
 
-  // Borde de piedra tallada perimetral
+  // Borde de piedra tallada perimetral doble con bisel dorado/plateado
+  ctx.strokeStyle = 'rgba(18, 14, 22, 0.72)';
+  ctx.lineWidth = 18;
+  ctx.strokeRect(9, 9, size - 18, size - 18);
   ctx.strokeStyle = pal.rim;
-  ctx.lineWidth = 12;
+  ctx.lineWidth = 8;
   ctx.strokeRect(8, 8, size - 16, size - 16);
+  rCtx.strokeStyle = '#484848';
+  rCtx.lineWidth = 12;
+  rCtx.strokeRect(8, 8, size - 16, size - 16);
 
   // Mosaico astral sutil en el puente central (varía según fase)
   ctx.save();
@@ -407,13 +565,15 @@ export function createArenaFloorMaps(faseOrEsDia: number | boolean): ArenaFloorM
 
   const map = new THREE.CanvasTexture(colCanvas);
   map.colorSpace = THREE.SRGBColorSpace;
-  map.anisotropy = 4;
+  map.anisotropy = 8;
 
   const bumpMap = new THREE.CanvasTexture(bumpCanvas);
-  bumpMap.anisotropy = 4;
+  bumpMap.colorSpace = THREE.NoColorSpace;
+  bumpMap.anisotropy = 8;
 
   const roughnessMap = new THREE.CanvasTexture(roughCanvas);
-  roughnessMap.anisotropy = 4;
+  roughnessMap.colorSpace = THREE.NoColorSpace;
+  roughnessMap.anisotropy = 8;
 
   return { map, bumpMap, roughnessMap };
 }
@@ -457,7 +617,7 @@ export function createStoneTexture(baseHex: string, mortarHex: string): THREE.Ca
 }
 
 export interface BadgeOptions {
-  titulo: string;
+  titulo?: string;
   atq?: number;
   pv: number;
   pvMax?: number;
@@ -467,193 +627,144 @@ export interface BadgeOptions {
   tag?: string;
   esRival?: boolean;
   dormido?: boolean;
+  esCritico?: boolean;
 }
 
-/** Crea un sprite 2D nítido y de alto contraste flotando sobre cada pieza o castillo 3D. */
+/** Crea una barra de vida delgada y nítida (sin nombre) flotando sobre cada pieza o defensa 3D. */
 export function createUnitBadgeSprite(opts: BadgeOptions): THREE.Sprite {
-  const w = 420;
-  const h = opts.pvMax && opts.pvMax > 0 ? 162 : 138;
+  const w = 256;
+  const h = 56;
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d')!;
 
-  const pad = 7;
-  const rad = 22;
+  const padX = 10;
+  const barH = 28;
+  const barY = (h - barH) / 2;
+  const barW = w - padX * 2;
+  const rad = 12;
+  const pvMax = opts.pvMax && opts.pvMax > 0 ? opts.pvMax : Math.max(1, opts.pv);
+  const pct = Math.max(0, Math.min(1, opts.pv / pvMax));
+  const critico = Boolean(opts.esCritico) || opts.pv === 1;
+  const escudoTotal = (opts.escudo ?? 0) + (opts.escudoPrestado ?? 0);
 
-  // Fondo principal sólido oscuro de máximo contraste
-  ctx.fillStyle = opts.esRival ? 'rgba(28, 8, 18, 0.98)' : 'rgba(9, 18, 38, 0.97)';
+  // Halo exterior fuerte para destacar claramente sobre el campo 3D
+  ctx.fillStyle = critico ? 'rgba(220, 38, 38, 0.72)' : 'rgba(0, 0, 0, 0.72)';
   ctx.beginPath();
-  ctx.roundRect(pad, pad, w - pad * 2, h - pad * 2, rad);
+  ctx.roundRect(padX - 4, barY - 4, barW + 8, barH + 8, rad + 3);
   ctx.fill();
 
-  // Franja superior de equipo (Azul para Tú, Carmesí intenso para Rival)
-  ctx.save();
+  // Canal oscuro de alto contraste
+  ctx.fillStyle = 'rgba(6, 8, 16, 0.96)';
   ctx.beginPath();
-  ctx.roundRect(pad, pad, w - pad * 2, 50, [rad, rad, 0, 0]);
-  ctx.clip();
-  const hdrGrad = ctx.createLinearGradient(pad, pad, pad, pad + 50);
-  if (opts.esRival) {
-    hdrGrad.addColorStop(0, '#be123c');
-    hdrGrad.addColorStop(1, '#7f1d1d');
-  } else {
-    hdrGrad.addColorStop(0, '#2563eb');
-    hdrGrad.addColorStop(1, '#1e3a8a');
-  }
-  ctx.fillStyle = hdrGrad;
-  ctx.fillRect(pad, pad, w - pad * 2, 50);
-  ctx.restore();
+  ctx.roundRect(padX, barY, barW, barH, rad);
+  ctx.fill();
 
-  // Borde doble grueso para destacar claramente contra la arena oscura
-  ctx.strokeStyle = opts.esRival ? '#fda4af' : opts.borderColor;
-  ctx.lineWidth = opts.esRival ? 9 : 7;
-  ctx.beginPath();
-  ctx.roundRect(pad, pad, w - pad * 2, h - pad * 2, rad);
-  ctx.stroke();
-
-  if (opts.esRival) {
-    ctx.strokeStyle = opts.borderColor;
-    ctx.lineWidth = 3;
+  // Relleno degradado intenso y saturado de vida
+  if (pct > 0) {
+    const fillGrad = ctx.createLinearGradient(padX, barY, padX, barY + barH);
+    if (critico) {
+      fillGrad.addColorStop(0, '#ff3b5c');
+      fillGrad.addColorStop(0.5, '#ef4444');
+      fillGrad.addColorStop(1, '#991b1b');
+    } else if (opts.esRival) {
+      fillGrad.addColorStop(0, '#ff5c8a');
+      fillGrad.addColorStop(0.45, '#f43f5e');
+      fillGrad.addColorStop(1, '#9f1239');
+    } else if (pct > 0.5) {
+      fillGrad.addColorStop(0, '#4ade80');
+      fillGrad.addColorStop(0.45, '#10b981');
+      fillGrad.addColorStop(1, '#047857');
+    } else {
+      fillGrad.addColorStop(0, '#fef08a');
+      fillGrad.addColorStop(0.48, '#f59e0b');
+      fillGrad.addColorStop(1, '#b45309');
+    }
+    ctx.fillStyle = fillGrad;
     ctx.beginPath();
-    ctx.roundRect(pad + 5, pad + 5, w - (pad + 5) * 2, h - (pad + 5) * 2, rad - 4);
-    ctx.stroke();
-  }
-
-  // Etiqueta opcional arriba a la derecha o título centrado
-  ctx.textBaseline = 'middle';
-  ctx.lineWidth = 4;
-  ctx.strokeStyle = 'rgba(0,0,0,0.75)';
-  if (opts.tag) {
-    ctx.fillStyle = '#fff9eb';
-    ctx.font = 'bold 31px "Cinzel", Georgia, serif';
-    ctx.textAlign = 'left';
-    const tituloCorto = opts.titulo.slice(0, 11);
-    ctx.strokeText(tituloCorto, pad + 18, 33);
-    ctx.fillText(tituloCorto, pad + 18, 33);
-
-    ctx.fillStyle = opts.tag.includes('CUBRE') || opts.tag.includes('ESC') ? '#7dd3fc' : '#fef08a';
-    ctx.font = '800 22px "Plus Jakarta Sans", system-ui, sans-serif';
-    ctx.textAlign = 'right';
-    ctx.strokeText(opts.tag, w - pad - 16, 33);
-    ctx.fillText(opts.tag, w - pad - 16, 33);
-  } else {
-    ctx.fillStyle = '#fff9eb';
-    ctx.font = 'bold 33px "Cinzel", Georgia, serif';
-    ctx.textAlign = 'center';
-    const tituloCentrado = opts.titulo.slice(0, 14);
-    ctx.strokeText(tituloCentrado, w / 2, 33);
-    ctx.fillText(tituloCentrado, w / 2, 33);
-  }
-
-  // Barra de vida gruesa y muy legible con PV escrito en el centro
-  if (opts.pvMax && opts.pvMax > 0) {
-    const barX = pad + 18;
-    const barY = 64;
-    const barW = w - (pad + 18) * 2;
-    const barH = 30;
-    const pct = Math.max(0, Math.min(1, opts.pv / opts.pvMax));
-
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.85)';
-    ctx.beginPath();
-    ctx.roundRect(barX, barY, barW, barH, 12);
+    ctx.roundRect(padX + 2, barY + 2, Math.max(14, (barW - 4) * pct), barH - 4, rad - 2);
     ctx.fill();
 
-    if (pct > 0) {
-      const fillGrad = ctx.createLinearGradient(barX, barY, barX, barY + barH);
-      if (opts.esRival) {
-        if (pct > 0.5) {
-          fillGrad.addColorStop(0, '#ff6b8b');
-          fillGrad.addColorStop(1, '#e11d48');
-        } else if (pct > 0.25) {
-          fillGrad.addColorStop(0, '#fcd34d');
-          fillGrad.addColorStop(1, '#d97706');
-        } else {
-          fillGrad.addColorStop(0, '#ff5f5f');
-          fillGrad.addColorStop(1, '#991b1b');
-        }
-      } else {
-        if (pct > 0.5) {
-          fillGrad.addColorStop(0, '#6ee7b7');
-          fillGrad.addColorStop(1, '#16a34a');
-        } else if (pct > 0.25) {
-          fillGrad.addColorStop(0, '#fef08a');
-          fillGrad.addColorStop(1, '#ca8a04');
-        } else {
-          fillGrad.addColorStop(0, '#f87171');
-          fillGrad.addColorStop(1, '#b91c1c');
-        }
-      }
-      ctx.fillStyle = fillGrad;
-      ctx.beginPath();
-      ctx.roundRect(barX + 2, barY + 2, Math.max(14, (barW - 4) * pct), barH - 4, 10);
-      ctx.fill();
-    }
-
-    // Borde fino de la barra
-    ctx.strokeStyle = opts.esRival ? 'rgba(255,228,230,0.65)' : 'rgba(226,232,240,0.55)';
-    ctx.lineWidth = 2.5;
+    // Brillo especular nítido superior
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.36)';
     ctx.beginPath();
-    ctx.roundRect(barX, barY, barW, barH, 12);
-    ctx.stroke();
-
-    // PV numérico centrado sobre la barra con contorno nítido
-    const pvTexto = `${opts.pv} / ${opts.pvMax} PV`;
-    ctx.font = '900 22px "Plus Jakarta Sans", system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.lineWidth = 5;
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.9)';
-    ctx.strokeText(pvTexto, w / 2, barY + barH / 2 + 1);
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(pvTexto, w / 2, barY + barH / 2 + 1);
+    ctx.roundRect(padX + 5, barY + 4, Math.max(10, (barW - 10) * pct), 6, 3);
+    ctx.fill();
   }
 
-  // Fila inferior de estadísticas grandes y nítidas
-  const statsY = opts.pvMax && opts.pvMax > 0 ? 124 : 96;
-  ctx.font = '900 33px "Plus Jakarta Sans", system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.lineWidth = 5;
-  ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
-
-  const items: { text: string; color: string }[] = [];
-  if (opts.atq !== undefined) {
-    items.push({ text: `⚔${opts.atq}`, color: '#ffd166' });
-  }
-  if (opts.pvMax === undefined || opts.pvMax <= 0) {
-    items.push({
-      text: `♥${opts.pv}`,
-      color: opts.esRival ? '#fda4af' : '#86efac',
-    });
-  }
-  const esc = opts.escudo ?? 0;
-  const escP = opts.escudoPrestado ?? 0;
-  if (esc > 0) {
-    items.push({ text: `🛡${esc}`, color: '#93c5fd' });
-  }
-  if (escP > 0) {
-    items.push({ text: `✧+${escP}`, color: '#67e8f9' });
-  }
-  if (opts.dormido) {
-    items.push({ text: 'Zz', color: '#e2e8f0' });
+  // Segmentos discretos por cada punto de vida (si pvMax <= 12)
+  if (pvMax > 1 && pvMax <= 12) {
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.58)';
+    ctx.lineWidth = 3;
+    for (let i = 1; i < pvMax; i++) {
+      const sx = padX + (barW * i) / pvMax;
+      ctx.beginPath();
+      ctx.moveTo(sx, barY + 2);
+      ctx.lineTo(sx, barY + barH - 2);
+      ctx.stroke();
+    }
   }
 
-  if (items.length > 0) {
-    const totalW = w - pad * 2 - 20;
-    const step = totalW / items.length;
-    items.forEach((it, idx) => {
-      const cx = pad + 10 + step * idx + step / 2;
-      ctx.strokeText(it.text, cx, statsY);
-      ctx.fillStyle = it.color;
-      ctx.fillText(it.text, cx, statsY);
-    });
-  }
+  // Contorno nítido (cian vivo si posee escudo activo, rojo intenso si 1 PV)
+  ctx.strokeStyle = critico
+    ? '#ff9aa8'
+    : escudoTotal > 0
+      ? '#22d3ee'
+      : opts.esRival
+        ? '#fda4af'
+        : '#f8fafc';
+  ctx.lineWidth = critico || escudoTotal > 0 ? 4 : 3;
+  ctx.beginPath();
+  ctx.roundRect(padX, barY, barW, barH, rad);
+  ctx.stroke();
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.minFilter = THREE.LinearFilter;
   const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(2.55, opts.pvMax && opts.pvMax > 0 ? 0.98 : 0.84, 1);
+  sprite.scale.set(1.62, 0.35, 1);
   sprite.renderOrder = 24;
+  return sprite;
+}
+
+/** Etiqueta compacta flotante de vista previa de daño / derribo ("KO -4" o "-2") sobre objetivos enemigos. */
+export function createLethalTagSprite(texto: string, esLetal: boolean): THREE.Sprite {
+  const w = 188;
+  const h = 58;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = esLetal ? 'rgba(153, 27, 27, 0.96)' : 'rgba(15, 23, 42, 0.92)';
+  ctx.beginPath();
+  ctx.roundRect(8, 6, w - 16, h - 12, 14);
+  ctx.fill();
+
+  ctx.strokeStyle = esLetal ? '#fef08a' : '#fb923c';
+  ctx.lineWidth = esLetal ? 4 : 3;
+  ctx.beginPath();
+  ctx.roundRect(8, 6, w - 16, h - 12, 14);
+  ctx.stroke();
+
+  ctx.font = '900 30px "Plus Jakarta Sans", system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
+  ctx.strokeText(texto, w / 2, h / 2 + 1);
+  ctx.fillStyle = esLetal ? '#fef08a' : '#fed7aa';
+  ctx.fillText(texto, w / 2, h / 2 + 1);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(esLetal ? 1.48 : 1.16, esLetal ? 0.46 : 0.36, 1);
+  sprite.renderOrder = 27;
   return sprite;
 }
 

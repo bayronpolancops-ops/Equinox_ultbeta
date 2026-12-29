@@ -455,6 +455,143 @@ export function buildCastle(
     g.add(gem);
   });
 
+  // === ELEMENTOS DEL REINO: murallas laterales, torreones, casitas, faroles y cipreses ===
+  const cottageWallMat = new THREE.MeshStandardMaterial({
+    color: esSolar ? 0xe7d6bd : 0xc5cfde,
+    roughness: 0.88,
+    metalness: 0.04,
+  });
+  const warmWinMat = new THREE.MeshStandardMaterial({
+    color: glowColor,
+    emissive: glowEmissive,
+    emissiveIntensity: 1.35,
+    roughness: 0.25,
+  });
+  const bannerMat = new THREE.MeshStandardMaterial({
+    color: esSolar ? 0xd97706 : 0x2563eb,
+    roughness: 0.65,
+    side: THREE.DoubleSide,
+  });
+  const cypressMat = new THREE.MeshStandardMaterial({
+    color: esSolar ? 0x2d5a3b : 0x1e3f4a,
+    roughness: 0.9,
+  });
+
+  // Murallas de patio flanqueando el castillo y torreones esquineros
+  [-1, 1].forEach((side) => {
+    // Ala de muralla
+    const curtain = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.95, 0.42), stone);
+    curtain.position.set(side * 2.55, 0.48, -0.15);
+    curtain.castShadow = true;
+    curtain.receiveShadow = true;
+    g.add(curtain);
+
+    const curtainCap = new THREE.Mesh(new THREE.BoxGeometry(2.88, 0.12, 0.5), darkTrim);
+    curtainCap.position.set(side * 2.55, 0.98, -0.15);
+    g.add(curtainCap);
+
+    // Almenas de la muralla
+    [-0.9, -0.3, 0.3, 0.9].forEach((ox) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.2, 0.16), stone);
+      m.position.set(side * 2.55 + ox, 1.12, 0.02);
+      g.add(m);
+    });
+
+    // Torreón esquinero del reino
+    const bastionX = side * 4.0;
+    const bastion = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.54, 1.55, 8), stone);
+    bastion.position.set(bastionX, 0.78, -0.15);
+    bastion.castShadow = true;
+    bastion.receiveShadow = true;
+    g.add(bastion);
+
+    const bastionRoof = new THREE.Mesh(new THREE.ConeGeometry(0.58, 1.0, 8), roof);
+    bastionRoof.position.set(bastionX, 2.04, -0.15);
+    bastionRoof.castShadow = true;
+    g.add(bastionRoof);
+
+    const bastionFinial = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 8), trim);
+    bastionFinial.position.set(bastionX, 2.58, -0.15);
+    g.add(bastionFinial);
+
+    // Estandarte ondeando en el torreón
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.9, 6), darkTrim);
+    pole.position.set(bastionX, 2.85, -0.15);
+    g.add(pole);
+    const flag = new THREE.Mesh(new THREE.PlaneGeometry(0.52, 0.26), bannerMat);
+    flag.position.set(bastionX + side * 0.26, 3.12, -0.15);
+    flag.name = 'flag';
+    flag.userData.phaseOffset = side * 1.1 + 0.5;
+    g.add(flag);
+
+    // Pequeñas casas del pueblo delante/al lado del castillo
+    [
+      { x: side * 2.15, z: 0.95, w: 0.78, h: 0.54, d: 0.62, rot: side * -0.18 },
+      { x: side * 3.12, z: 0.72, w: 0.66, h: 0.48, d: 0.58, rot: side * 0.22 },
+      { x: side * 5.05, z: -0.65, w: 0.72, h: 0.52, d: 0.6, rot: side * -0.35 },
+    ].forEach((c, ci) => {
+      const house = new THREE.Group();
+      house.position.set(c.x, 0, c.z);
+      house.rotation.y = c.rot;
+
+      const walls = new THREE.Mesh(new THREE.BoxGeometry(c.w, c.h, c.d), cottageWallMat);
+      walls.position.y = c.h * 0.5;
+      walls.castShadow = true;
+      walls.receiveShadow = true;
+      house.add(walls);
+
+      // Tejado a dos aguas / piramidal con chimenea
+      const hRoof = new THREE.Mesh(new THREE.ConeGeometry(Math.max(c.w, c.d) * 0.78, 0.48, 4), roof);
+      hRoof.position.y = c.h + 0.22;
+      hRoof.rotation.y = Math.PI / 4;
+      hRoof.castShadow = true;
+      house.add(hRoof);
+
+      const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.34, 0.12), stone);
+      chimney.position.set(c.w * 0.24, c.h + 0.32, -c.d * 0.12);
+      house.add(chimney);
+
+      // Ventanita luminosa y puerta
+      const door = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.26, 0.04), darkTrim);
+      door.position.set(0, 0.13, c.d * 0.5 + 0.01);
+      house.add(door);
+
+      const win = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 0.04), warmWinMat);
+      win.position.set(side * -0.18, c.h * 0.62, c.d * 0.5 + 0.01);
+      house.add(win);
+
+      // Ciprés junto a la casa
+      if (ci < 2) {
+        const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.055, 0.24, 6), mats.darkWood);
+        trunk.position.set(side * (c.w * 0.68), 0.12, 0.06);
+        house.add(trunk);
+        const foliage = new THREE.Mesh(new THREE.ConeGeometry(0.19, 0.92 + ci * 0.14, 7), cypressMat);
+        foliage.position.set(side * (c.w * 0.68), 0.62, 0.06);
+        foliage.castShadow = true;
+        house.add(foliage);
+      }
+
+      g.add(house);
+    });
+
+    // Faroles de piedra frente al portón
+    const lampPost = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.08, 0.92, 6), darkTrim);
+    lampPost.position.set(side * 1.12, 0.46, 1.52);
+    g.add(lampPost);
+    const lampGlow = new THREE.Mesh(new THREE.OctahedronGeometry(0.11, 0), warmWinMat);
+    lampGlow.position.set(side * 1.12, 0.98, 1.52);
+    g.add(lampGlow);
+  });
+
+  // Plaza empedrada frontal frente al portón del castillo
+  const plaza = new THREE.Mesh(
+    new THREE.BoxGeometry(2.8, 0.06, 1.45),
+    stone
+  );
+  plaza.position.set(0, 0.03, 1.42);
+  plaza.receiveShadow = true;
+  g.add(plaza);
+
   return g;
 }
 
@@ -1601,19 +1738,30 @@ export function buildUnitPiece(
         new THREE.MeshBasicMaterial({ color: 0xfef9c3 })
       );
       string.position.x = -0.02;
+      string.name = 'bow_string';
       bowPivot.add(string);
 
       const arrow = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.015, 0.015, 0.54, 5),
-        new THREE.MeshStandardMaterial({ color: 0xfde047, emissive: 0x854d0e, emissiveIntensity: 0.4 })
+        new THREE.CylinderGeometry(0.016, 0.016, 0.6, 5),
+        new THREE.MeshStandardMaterial({ color: 0xfde047, emissive: 0x854d0e, emissiveIntensity: 0.45 })
       );
       arrow.rotation.x = Math.PI / 2;
       arrow.position.set(0.08, 0, 0.16);
+      arrow.name = 'bow_arrow';
       bowPivot.add(arrow);
 
       sub.add(bowPivot);
       fig.add(sub);
     });
+
+    // Flecha cosmética reutilizable para la animación cómica de disparo al cielo
+    const skyArrow = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.018, 0.018, 0.72, 5),
+      new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xf59e0b, emissiveIntensity: 0.8 })
+    );
+    skyArrow.visible = false;
+    skyArrow.name = 'idle_sky_arrow';
+    g.add(skyArrow);
   } else if (unidad.id === 'orin') {
     // === ENANO HERRERO CON MARTILLO RÚNICO ===
     [-0.14, 0.14].forEach((lx) => {
@@ -1758,6 +1906,45 @@ export function buildUnitPiece(
     const pendant = new THREE.Mesh(new THREE.OctahedronGeometry(0.06, 0), glowEyeMat);
     pendant.position.set(0, 0.86, 0.22);
     fig.add(pendant);
+
+    // Alas iridiscentes dobles de hada celestial (Aurelia solar / Selena lunar) para volar y aletear
+    const resuWingMat = new THREE.MeshStandardMaterial({
+      color: esSolar ? 0xfef3c7 : 0xe9d5ff,
+      emissive: esSolar ? 0x10b981 : 0x8b5cf6,
+      emissiveIntensity: 1.12,
+      transparent: true,
+      opacity: 0.84,
+      side: THREE.DoubleSide,
+    });
+    const resuWingL = new THREE.Group();
+    resuWingL.position.set(-0.12, 0.96, -0.14);
+    resuWingL.name = 'wing_l';
+    const rwLT = new THREE.Mesh(new THREE.CircleGeometry(0.38, 12), resuWingMat);
+    rwLT.scale.set(1.42, 0.78, 1);
+    rwLT.position.set(-0.38, 0.16, 0);
+    rwLT.rotation.z = 0.28;
+    resuWingL.add(rwLT);
+    const rwLB = new THREE.Mesh(new THREE.CircleGeometry(0.24, 10), resuWingMat);
+    rwLB.scale.set(1.22, 0.72, 1);
+    rwLB.position.set(-0.26, -0.16, 0);
+    rwLB.rotation.z = -0.34;
+    resuWingL.add(rwLB);
+    fig.add(resuWingL);
+
+    const resuWingR = new THREE.Group();
+    resuWingR.position.set(0.12, 0.96, -0.14);
+    resuWingR.name = 'wing_r';
+    const rwRT = new THREE.Mesh(new THREE.CircleGeometry(0.38, 12), resuWingMat);
+    rwRT.scale.set(1.42, 0.78, 1);
+    rwRT.position.set(0.38, 0.16, 0);
+    rwRT.rotation.z = -0.28;
+    resuWingR.add(rwRT);
+    const rwRB = new THREE.Mesh(new THREE.CircleGeometry(0.24, 10), resuWingMat);
+    rwRB.scale.set(1.22, 0.72, 1);
+    rwRB.position.set(0.26, -0.16, 0);
+    rwRB.rotation.z = 0.34;
+    resuWingR.add(rwRB);
+    fig.add(resuWingR);
 
     const head = new THREE.Mesh(new THREE.SphereGeometry(0.18, 14, 12), skin);
     head.position.y = 1.14;
@@ -2843,41 +3030,52 @@ export function buildPhaseCelestialBody(esDia: boolean): THREE.Group {
 
   if (esDia) {
     const core = new THREE.Mesh(
-      new THREE.SphereGeometry(2.6, 28, 22),
+      new THREE.SphereGeometry(3.85, 36, 28),
       new THREE.MeshStandardMaterial({
-        color: 0xffe994,
+        color: 0xfff0a6,
         emissive: 0xff8c1a,
-        emissiveIntensity: 1.55,
-        roughness: 0.18,
+        emissiveIntensity: 1.72,
+        roughness: 0.16,
       })
     );
     g.add(core);
 
-    const corona = new THREE.Mesh(
-      new THREE.SphereGeometry(3.45, 24, 18),
+    const innerCorona = new THREE.Mesh(
+      new THREE.SphereGeometry(4.65, 28, 22),
       new THREE.MeshBasicMaterial({
-        color: 0xffb347,
+        color: 0xffc34d,
         transparent: true,
-        opacity: 0.24,
+        opacity: 0.3,
         depthWrite: false,
       })
     );
-    g.add(corona);
+    g.add(innerCorona);
+
+    const outerCorona = new THREE.Mesh(
+      new THREE.SphereGeometry(5.85, 24, 18),
+      new THREE.MeshBasicMaterial({
+        color: 0xff922b,
+        transparent: true,
+        opacity: 0.13,
+        depthWrite: false,
+      })
+    );
+    g.add(outerCorona);
 
     const raysGroup = new THREE.Group();
     raysGroup.name = 'celestial_rays';
     const rayMat = new THREE.MeshStandardMaterial({
       color: 0xffd166,
       emissive: 0xf59e0b,
-      emissiveIntensity: 1.15,
-      metalness: 0.68,
-      roughness: 0.22,
+      emissiveIntensity: 1.28,
+      metalness: 0.65,
+      roughness: 0.2,
     });
-    for (let i = 0; i < 12; i++) {
-      const ang = (i / 12) * Math.PI * 2;
-      const len = i % 2 === 0 ? 2.45 : 1.55;
-      const ray = new THREE.Mesh(new THREE.ConeGeometry(i % 2 === 0 ? 0.34 : 0.22, len, 4), rayMat);
-      const dist = 3.15 + len * 0.45;
+    for (let i = 0; i < 16; i++) {
+      const ang = (i / 16) * Math.PI * 2;
+      const len = i % 2 === 0 ? 3.55 : 2.15;
+      const ray = new THREE.Mesh(new THREE.ConeGeometry(i % 2 === 0 ? 0.44 : 0.26, len, 4), rayMat);
+      const dist = 4.25 + len * 0.44;
       ray.position.set(Math.cos(ang) * dist, Math.sin(ang) * dist, 0);
       ray.rotation.z = ang - Math.PI / 2;
       raysGroup.add(ray);
@@ -2885,42 +3083,54 @@ export function buildPhaseCelestialBody(esDia: boolean): THREE.Group {
     g.add(raysGroup);
 
     const sunRing = new THREE.Mesh(
-      new THREE.TorusGeometry(4.35, 0.11, 8, 48),
+      new THREE.TorusGeometry(6.15, 0.14, 10, 56),
       new THREE.MeshStandardMaterial({
         color: 0xfacc15,
         emissive: 0xd97706,
-        emissiveIntensity: 0.7,
-        metalness: 0.84,
-        roughness: 0.2,
+        emissiveIntensity: 0.78,
+        metalness: 0.86,
+        roughness: 0.18,
       })
     );
     sunRing.name = 'astro_inner';
-    sunRing.rotation.x = 0.28;
+    sunRing.rotation.x = 0.24;
     g.add(sunRing);
+
+    const outerAstrolabe = new THREE.Mesh(
+      new THREE.TorusGeometry(7.65, 0.11, 8, 56),
+      new THREE.MeshStandardMaterial({
+        color: 0xfde68a,
+        emissive: 0xb45309,
+        emissiveIntensity: 0.46,
+        metalness: 0.84,
+        roughness: 0.22,
+      })
+    );
+    g.add(outerAstrolabe);
   } else {
     // Luna creciente esculpida mediante superposición visual con esfera nocturna
     const moonDisc = new THREE.Mesh(
-      new THREE.SphereGeometry(2.55, 28, 22),
+      new THREE.SphereGeometry(3.25, 32, 24),
       new THREE.MeshStandardMaterial({
         color: 0xe0f2fe,
         emissive: 0x3b82f6,
-        emissiveIntensity: 1.18,
-        roughness: 0.3,
-        metalness: 0.2,
+        emissiveIntensity: 1.26,
+        roughness: 0.28,
+        metalness: 0.22,
       })
     );
     g.add(moonDisc);
 
     // Esfera oscura desplazada para tallar la silueta de medialuna luminosa
     const eclipseCut = new THREE.Mesh(
-      new THREE.SphereGeometry(2.36, 24, 20),
+      new THREE.SphereGeometry(3.02, 28, 22),
       new THREE.MeshBasicMaterial({ color: 0x0a1330 })
     );
-    eclipseCut.position.set(1.05, 0.42, 0.88);
+    eclipseCut.position.set(1.32, 0.54, 1.12);
     g.add(eclipseCut);
 
     const moonHalo = new THREE.Mesh(
-      new THREE.SphereGeometry(3.45, 24, 18),
+      new THREE.SphereGeometry(4.45, 24, 18),
       new THREE.MeshBasicMaterial({
         color: 0x60a5fa,
         transparent: true,
@@ -2931,12 +3141,12 @@ export function buildPhaseCelestialBody(esDia: boolean): THREE.Group {
     g.add(moonHalo);
 
     const lunarRing = new THREE.Mesh(
-      new THREE.TorusGeometry(4.15, 0.09, 8, 48),
+      new THREE.TorusGeometry(5.4, 0.11, 10, 52),
       new THREE.MeshStandardMaterial({
         color: 0xbfdbfe,
         emissive: 0x2563eb,
-        emissiveIntensity: 0.65,
-        metalness: 0.82,
+        emissiveIntensity: 0.72,
+        metalness: 0.84,
         roughness: 0.2,
       })
     );
@@ -2949,8 +3159,8 @@ export function buildPhaseCelestialBody(esDia: boolean): THREE.Group {
     const starMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
     for (let i = 0; i < 8; i++) {
       const ang = (i / 8) * Math.PI * 2;
-      const dist = 3.85 + (i % 2) * 1.15;
-      const st = new THREE.Mesh(new THREE.OctahedronGeometry(i % 2 === 0 ? 0.28 : 0.18, 0), starMat);
+      const dist = 4.9 + (i % 2) * 1.45;
+      const st = new THREE.Mesh(new THREE.OctahedronGeometry(i % 2 === 0 ? 0.34 : 0.22, 0), starMat);
       st.position.set(Math.cos(ang) * dist, Math.sin(ang) * dist, (i % 2) * 0.45);
       starsGroup.add(st);
     }

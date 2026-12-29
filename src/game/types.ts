@@ -182,6 +182,18 @@ export interface EstadoJugador {
   bonusLider: number;
 }
 
+/** Evento visual de cada acción dentro de la Batalla Astral para disparar animaciones en tiempo real. */
+export interface EventoBatallaCielo {
+  uid: number;
+  tipo: 'golpe' | 'defensa' | 'ppt_gana' | 'ppt_empate' | 'buff_atq' | 'buff_esc';
+  atacante: 0 | 1;
+  objetivo?: 0 | 1;
+  danio?: number;
+  signoHumano?: SignoPpt;
+  signoRival?: SignoPpt;
+  texto: string;
+}
+
 /** Estado de la batalla de líderes que ocurre tras el Equinoccio. */
 export interface EstadoBatallaCielo {
   /** Índice del jugador al que le toca golpear (0 = Tú, 1 = Rival). */
@@ -192,10 +204,18 @@ export interface EstadoBatallaCielo {
   ultimoGolpe: string;
   /** Cantidad de golpes ejecutados en la Batalla Astral (cada 2 turnos se juega Piedra, Papel o Tijera). */
   turnosTranscurridos: number;
-  /** Si está pausado esperando el duelo Piedra, Papel o Tijera (+2 PV al ganador). */
+  /** Si está pausado esperando el duelo Piedra, Papel o Tijera (daño gradual al perdedor). */
   esperandoPpt: boolean;
   /** Resultado del último duelo de Piedra, Papel o Tijera. */
   ultimoPpt: string | null;
+  /** Último evento para animar golpes, escudos y choques de Piedra, Papel o Tijera. */
+  ultimoEvento?: EventoBatallaCielo | null;
+  /** Vida máxima del Sol o Luna central en la Batalla Astral en tiempo real. */
+  vidaAstroMax?: number;
+  /** Cantidad de impactos registrados sobre el astro [Humano, Rival]. */
+  golpesAstro?: [number, number];
+  /** Obstáculos destruidos durante el duelo. */
+  obstaculosRotos?: number;
 }
 
 /** Estado raíz de la partida completa. */
@@ -254,6 +274,10 @@ export interface EventoAtaqueDirecto {
   /** Segundo objetivo cuando Arqueros gemelos dividen 3+3 o un Hada reparte daño. */
   objetivoSecundarioUid?: string | null;
   danioSecundario?: number;
+  /** Objetivos adicionales para Lluvia de flechas de Arqueros gemelos. */
+  objetivosExtraUids?: string[];
+  /** Carril objetivo cuando Arqueros gemelos desatan Lluvia de flechas. */
+  lluviaCarril?: Carril;
   esGemelosDividido?: boolean;
   esProyectil?: boolean;
   /** True cuando el disparo proviene automáticamente de una Torre vigía. */
@@ -298,6 +322,7 @@ export type ModoInteraccion =
   | { tipo: 'CUBRIR'; uidProtector: string }
   | { tipo: 'UNIR_GEMELOS'; uidOrigen: string }
   | { tipo: 'DIVIDIR_GEMELOS'; uidAtacante: string; primerObjetivoUid?: string | null }
+  | { tipo: 'LLUVIA_FLECHAS'; uidAtacante: string }
   | { tipo: 'ARIETE'; indiceMano: number }
   | { tipo: 'SOPOR'; indiceMano: number }
   | { tipo: 'TRASCENDER_CARTA'; indiceMano: number }
@@ -315,6 +340,8 @@ export type ModoInteraccion =
   | { tipo: 'PRESTADA' }
   | { tipo: 'MARTILLO'; uidOrin: string }
   | { tipo: 'RESUCITAR'; uidResucitadora: string; elegidos: IdCarta[]; modo: 'uno' | 'dos' }
+  | { tipo: 'CURAR_HADA'; uidHada: string }
+  | { tipo: 'HADA_SOPOR'; uidHada: string; opcion: 'dormir_enemigo' | 'dormir_aliado' }
   | { tipo: 'EDIFICIO'; accion: AccionPueblo };
 
 /** Preferencias visuales guardadas en localStorage. */

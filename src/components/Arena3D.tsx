@@ -31,14 +31,20 @@ import {
   REGLAS,
   ataqueEfectivoDe,
   bonoFaseDeLider,
+  calcularDanioAUnidad,
+  contarEnCarrilPorTipo,
+  cupoLibreEnCarril,
   esDia,
+  esVoladora,
   joyasRecuperables,
   nombreCarta,
   nombreCarril,
   objetivosRivalesHada,
+  obtenerProtectorDe,
   puedeAtacar,
   puedeAtacarObjetivoPorCarril,
   puedeCubrir,
+  puedeFusionarArqueroDesdeMano,
   puedeUnirArqueros,
   puedeUsarEdificio,
   pvMaxEfectivos,
@@ -52,7 +58,6 @@ import {
   ForestTreePlacement,
   SharedSceneMats,
   buildArrowProjectile,
-  buildAstrolabeRing,
   buildBrazierPillar,
   buildCastle,
   buildDamageNumberSprite,
@@ -76,6 +81,7 @@ import {
 import {
   StatusSignKind,
   createArenaFloorMaps,
+  createLethalTagSprite,
   createMagicalRiverTexture,
   createStatusIconSprite,
   createUnitBadgeSprite,
@@ -96,12 +102,19 @@ export interface Arena3DProps {
   puedeUnirGemelosSeleccionado: boolean;
   puedeDividirGemelosSeleccionado: boolean;
   puedeInvocarHadaSeleccionado?: boolean;
+  puedeCurarHadaSeleccionado?: boolean;
   onSacrificarSeleccionado: () => void;
   onIniciarCubrirSeleccionado: () => void;
   onDejarDeCubrir: (uid: string) => void;
   onIniciarUnirGemelosSeleccionado: () => void;
   onIniciarDividirGemelosSeleccionado: () => void;
+  onIniciarLluviaFlechas?: () => void;
+  onLluviaFlechasEnCarril?: (carril: Carril) => void;
   onInvocarHadaCampeon?: () => void;
+  onIniciarCurarHada?: () => void;
+  onIniciarHadaSoporEnemigo?: () => void;
+  onIniciarHadaSoporAliado?: () => void;
+  onAvisoAccion?: (texto: string) => void;
   onCambiarModoHada?: (modoAtaque: 'uno' | 'dos') => void;
   onHadaSinAtacar?: () => void;
   onToggleGuardianEntrarCubriendo?: () => void;
@@ -440,7 +453,7 @@ interface ProjectileAnim {
 }
 
 interface ImpactEffect {
-  kind: 'ring' | 'slash' | 'spark' | 'text' | 'flash' | 'pillar' | 'beam' | 'shard';
+  kind: 'ring' | 'slash' | 'spark' | 'text' | 'flash' | 'pillar' | 'beam' | 'shard' | 'rubble' | 'dust';
   mesh: THREE.Object3D;
   velocity?: THREE.Vector3;
   startedAt: number;
@@ -472,6 +485,15 @@ interface ShakeAnim {
   durationMs: number;
 }
 
+interface CastAnim {
+  attackerUid: string;
+  attackerId: IdCarta;
+  baseRotY: number;
+  attackRotY: number;
+  startedAt: number;
+  durationMs: number;
+}
+
 function easeOutCubic(t: number): number {
   return 1 - Math.pow(1 - t, 3);
 }
@@ -479,6 +501,36 @@ function easeOutCubic(t: number): number {
 function easeInOutQuad(t: number): number {
   return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
 }
+
+/** Interpolación angular suave por el camino más corto (evita cortes o giros bruscos). */
+function lerpAngle(a: number, b: number, t: number): number {
+  let diff = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return a + diff * t;
+}
+
+/** Clona materiales estándar de una pieza para permitir parpadeo rojo individual sin afectar otras unidades. */
+function habilitarParpadeoRojo(root: THREE.Object3D): void {
+  const blinkMats: { mat: THREE.MeshStandardMaterial; baseColor: number; baseIntensity: number }[] = [];
+  root.traverse((ch) => {
+    if (!(ch instanceof THREE.Mesh)) return;
+    if (ch.name === 'cover_dome' || ch.name === 'idle_sky_arrow') return;
+    if (ch.material instanceof THREE.MeshStandardMaterial) {
+      const cloned = ch.material.clone();
+      ch.material = cloned;
+      blinkMats.push({
+        mat: cloned,
+        baseColor: cloned.emissive.getHex(),
+        baseIntensity: cloned.emissiveIntensity,
+      });
+    }
+  });
+  root.userData.unitLowHp = true;
+  root.userData.blinkMats = blinkMats;
+}
+
+const _camRetPos = new THREE.Vector3();
+const _camRetTarget = new THREE.Vector3();
 
 export const Arena3D: React.FC<Arena3DProps> = (props) => {
   const {
@@ -496,12 +548,17 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
     puedeUnirGemelosSeleccionado,
     puedeDividirGemelosSeleccionado,
     puedeInvocarHadaSeleccionado = false,
+    puedeCurarHadaSeleccionado = false,
     onSacrificarSeleccionado,
     onIniciarCubrirSeleccionado,
     onDejarDeCubrir,
     onIniciarUnirGemelosSeleccionado,
     onIniciarDividirGemelosSeleccionado,
+    onIniciarLluviaFlechas,
     onInvocarHadaCampeon,
+    onIniciarCurarHada,
+    onIniciarHadaSoporEnemigo,
+    onIniciarHadaSoporAliado,
     onCambiarModoHada,
     onHadaSinAtacar,
     onToggleGuardianEntrarCubriendo,
@@ -573,10 +630,18 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
   const unitPositionsRef = useRef<Map<string, THREE.Vector3>>(new Map());
   const unitMetaRef = useRef<Map<string, UnitMetaInfo>>(new Map());
   const meleeAnimRef = useRef<MeleeDashAnim | null>(null);
+  const castAnimRef = useRef<CastAnim | null>(null);
+  const attackQueueRef = useRef<NonNullable<EstadoPartida['ataqueDirecto']>[]>([]);
+  const playAttackRef = useRef<((ad: NonNullable<EstadoPartida['ataqueDirecto']>) => void) | null>(null);
+  const spawnAnimsRef = useRef<Map<string, { startedAt: number; durationMs: number; esAerea: boolean; esDefensa: boolean }>>(new Map());
   const projectilesRef = useRef<ProjectileAnim[]>([]);
   const effectsRef = useRef<ImpactEffect[]>([]);
   const shakesRef = useRef<ShakeAnim[]>([]);
   const cameraPunchRef = useRef<{ startedAt: number; strength: number } | null>(null);
+  const castlesRef = useRef<Partial<Record<0 | 1, THREE.Group>>>({});
+  const castleCrumbleRef = useRef<{ idx: 0 | 1; startedAt: number; durationMs: number; baseY: number; baseRotZ: number } | null>(null);
+  const slowMoUntilMsRef = useRef<number>(0);
+  const combatClockMsRef = useRef<number>(0);
   const lastAttackUidRef = useRef<number | null>(null);
   const prevCoversRef = useRef<Map<string, string>>(new Map());
   const prevLentRef = useRef<Map<string, string>>(new Map());
@@ -962,238 +1027,453 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
     });
   };
 
-  // Dispara animación de combate 3D (flechas / hadas / dash cuerpo a cuerpo Persona 3)
-  useEffect(() => {
-    const ad = estado.ataqueDirecto;
-    if (!ad || ad.uid === lastAttackUidRef.current) return;
-    lastAttackUidRef.current = ad.uid;
+  /** Efecto de derrumbe parcial del castillo al recibir daño: sacudida, hundimiento y escombros/polvo. */
+  const triggerCastleCrumble = (defensorIdx: 0 | 1, danio: number) => {
     const vfx = vfxGroupRef.current;
-    if (!vfx) return;
-
-    const esSolarAtq = !ad.esRival
-      ? NATURALEZA_LIDER[humano.lider] === 'Día'
-      : NATURALEZA_LIDER[rival.lider] === 'Día';
-    const castleFallbackZ = ad.defensorIndice === 1 ? -7.45 : 7.45;
-    const attackerFallbackZ = ad.esRival ? -2.25 : 2.25;
-
-    const fromPos = (
-      unitPositionsRef.current.get(ad.atacanteUid) ??
-      new THREE.Vector3(0, 0, attackerFallbackZ)
-    ).clone();
-
-    const resolverDestino = (uid: string | null): THREE.Vector3 => {
-      if (!uid) return new THREE.Vector3(0, 0, castleFallbackZ);
-      return (
-        unitPositionsRef.current.get(uid) ?? new THREE.Vector3(0, 0, castleFallbackZ)
-      ).clone();
-    };
-
+    const castle = castlesRef.current[defensorIdx];
     const now = performance.now();
-    const esHada =
-      ad.atacanteId === 'helia' ||
-      ad.atacanteId === 'brisol' ||
-      ad.atacanteId === 'nyra' ||
-      ad.atacanteId === 'lunet';
-
-    const aliveNow = new Set<string>();
-    humano.soldados.forEach((s) => aliveNow.add(s.uid));
-    humano.defensas.forEach((d) => {
-      if (d.pv > 0) aliveNow.add(d.uid);
-    });
-    rival.soldados.forEach((s) => aliveNow.add(s.uid));
-    rival.defensas.forEach((d) => {
-      if (d.pv > 0) aliveNow.add(d.uid);
-    });
-
-    const primaryDied = Boolean(
-      ad.objetivoUid && (!aliveNow.has(ad.objetivoUid) || (ad.esMuerte && ad.objetivoSecundarioUid === undefined))
-    );
-    const secondaryDied = Boolean(
-      ad.objetivoSecundarioUid && !aliveNow.has(ad.objetivoSecundarioUid)
-    );
-    const anyDeath = primaryDied || secondaryDied || ad.esMuerte;
-
-    // Mostrar vínculo visual atacante -> víctima y banner claro de eliminación cuando muere una carta
-    if (anyDeath && (ad.objetivoUid || ad.objetivoSecundarioUid)) {
-      const deadUid = primaryDied ? ad.objetivoUid : secondaryDied ? ad.objetivoSecundarioUid ?? null : ad.objetivoUid;
-      if (deadUid) {
-        const deadMeta = unitMetaRef.current.get(deadUid);
-        const killerMeta = unitMetaRef.current.get(ad.atacanteUid);
-        const natAtq = ad.esRival ? NATURALEZA_LIDER[rival.lider] : NATURALEZA_LIDER[humano.lider];
-        const killerName = ad.esTorreAuto
-          ? 'Torre vigía'
-          : killerMeta?.nombre ?? nombreCarta(ad.atacanteId, natAtq);
-        const deadName = deadMeta?.nombre ?? 'Unidad';
-        const deadDmg = deadUid === ad.objetivoSecundarioUid ? (ad.danioSecundario ?? ad.danio) : ad.danio;
-        const deadPos = resolverDestino(deadUid);
-
-        spawnKillerLink(fromPos, deadPos, ad.esRival);
-        if (primaryDied && secondaryDied && ad.objetivoSecundarioUid) {
-          spawnKillerLink(fromPos, resolverDestino(ad.objetivoSecundarioUid), ad.esRival);
-        }
-
-        const entry: KillFeedEntry = {
-          uid: ad.uid,
-          atacanteId: ad.atacanteId,
-          atacanteNombre: killerName,
-          atacanteEsRival: ad.esRival,
-          victimaId: deadMeta?.idCarta ?? null,
-          victimaNombre: deadName,
-          victimaEsRival: ad.defensorIndice === 1,
-          danio: deadDmg,
-          esTorreAuto: ad.esTorreAuto,
-        };
-        setUltimoKO(entry);
-        if (timerKillFeedRef.current !== null) {
-          window.clearTimeout(timerKillFeedRef.current);
-        }
-        timerKillFeedRef.current = window.setTimeout(() => {
-          setUltimoKO((curr) => (curr && curr.uid === entry.uid ? null : curr));
-        }, 3800);
+    const castleZ = defensorIdx === 0 ? 7.45 : -7.45;
+    castleCrumbleRef.current = {
+      idx: defensorIdx,
+      startedAt: now,
+      durationMs: 2450,
+      baseY: castle ? castle.position.y : 0,
+      baseRotZ: castle ? castle.rotation.z : 0,
+    };
+    if (!vfx) return;
+    const rubbleCount = Math.min(20, 12 + Math.max(0, danio) * 2);
+    const stoneColors = [0x9ca3af, 0x6b7280, 0x78716c, 0xd6d3d1];
+    for (let i = 0; i < rubbleCount; i++) {
+      const sz = 0.14 + Math.random() * 0.22;
+      const chunk = new THREE.Mesh(
+        new THREE.BoxGeometry(sz * (0.8 + Math.random() * 0.5), sz * 0.72, sz * (0.7 + Math.random() * 0.5)),
+        new THREE.MeshStandardMaterial({
+          color: stoneColors[i % stoneColors.length],
+          roughness: 0.92,
+          metalness: 0.05,
+          transparent: true,
+          opacity: 1,
+        })
+      );
+      chunk.position.set(
+        (Math.random() - 0.5) * 2.8,
+        1.4 + Math.random() * 2.9,
+        castleZ + (defensorIdx === 0 ? -0.9 : 0.9) + (Math.random() - 0.5) * 0.7
+      );
+      vfx.add(chunk);
+      const dirZ = defensorIdx === 0 ? -1 : 1;
+      effectsRef.current.push({
+        kind: 'rubble',
+        mesh: chunk,
+        velocity: new THREE.Vector3(
+          (Math.random() - 0.5) * 3.8,
+          2.1 + Math.random() * 3.1,
+          dirZ * (1.2 + Math.random() * 2.4)
+        ),
+        startedAt: now + Math.random() * 160,
+        durationMs: 1450 + Math.random() * 520,
+      });
+    }
+    if (settingsRef.current.particulasActivas) {
+      for (let d = 0; d < 8; d++) {
+        const puff = new THREE.Mesh(
+          new THREE.SphereGeometry(0.45 + Math.random() * 0.35, 10, 8),
+          new THREE.MeshBasicMaterial({
+            color: d % 2 === 0 ? 0xd6d3d1 : 0xa8a29e,
+            transparent: true,
+            opacity: 0.58,
+            depthWrite: false,
+          })
+        );
+        puff.position.set(
+          (Math.random() - 0.5) * 2.9,
+          0.4 + Math.random() * 1.1,
+          castleZ + (defensorIdx === 0 ? -0.8 : 0.8)
+        );
+        vfx.add(puff);
+        effectsRef.current.push({
+          kind: 'dust',
+          mesh: puff,
+          velocity: new THREE.Vector3((Math.random() - 0.5) * 0.9, 0.75 + Math.random() * 0.85, (Math.random() - 0.5) * 0.6),
+          startedAt: now + d * 45,
+          durationMs: 1400 + Math.random() * 450,
+          baseScale: 2.3,
+        });
       }
     }
+  };
 
-    if (ad.esTorreAuto || ad.esProyectil || ad.atacanteId === 'lancero' || esHada) {
-      // === PROYECTIL: DISPARO DE TORRE, FLECHAS (ARQUERO / GEMELOS) O BOLAS ASTRALES (HADA) ===
-      const launch = (targetUid: string | null, dmg: number, esMuerte: boolean, delayOffsetMs = 0) => {
-        const toPos = resolverDestino(targetUid);
-        const start = new THREE.Vector3(fromPos.x, ad.esTorreAuto ? 2.25 : 1.15, fromPos.z);
-        const end = new THREE.Vector3(toPos.x, targetUid ? 1.1 : 2.2, toPos.z);
-        const mesh = ad.esTorreAuto
-          ? buildTowerBoltProjectile(esSolarAtq)
-          : esHada
-            ? buildFairyBoltProjectile(esSolarAtq)
-            : buildArrowProjectile(esSolarAtq, Boolean(ad.esGemelosDividido));
-        mesh.position.copy(start);
-        vfx.add(mesh);
+  // Dispara animación de combate 3D con cola (sin cortar nunca una animación en curso)
+  useEffect(() => {
+    const playAttack = (ad: NonNullable<EstadoPartida['ataqueDirecto']>) => {
+      const vfx = vfxGroupRef.current;
+      if (!vfx) return;
 
-        projectilesRef.current.push({
-          mesh,
-          from: start,
-          to: end,
-          startedAt: now + delayOffsetMs,
-          durationMs: ad.esTorreAuto ? 320 : esHada ? 420 : 380,
-          arcHeight: ad.esTorreAuto ? 0.35 : esHada ? 1.65 : 2.1,
-          targetUid,
-          danio: dmg,
-          esMuerte,
-          colorHex: ad.esTorreAuto
-            ? esSolarAtq
-              ? 0xffb347
-              : 0x60a5fa
-            : esHada
-              ? esSolarAtq
-                ? 0xffcb66
-                : 0x7dd3fc
-              : ad.esGemelosDividido
-                ? 0xfacc15
-                : 0xffb347,
-          esHada: esHada || Boolean(ad.esTorreAuto),
-          esTorreAuto: ad.esTorreAuto,
-        });
+      const esSolarAtq = !ad.esRival
+        ? NATURALEZA_LIDER[humano.lider] === 'Día'
+        : NATURALEZA_LIDER[rival.lider] === 'Día';
+      const castleFallbackZ = ad.defensorIndice === 1 ? -7.45 : 7.45;
+      const attackerFallbackZ = ad.esRival ? -2.25 : 2.25;
+
+      const fromPos = (
+        unitPositionsRef.current.get(ad.atacanteUid) ??
+        new THREE.Vector3(0, 0, attackerFallbackZ)
+      ).clone();
+
+      const resolverDestino = (uid: string | null): THREE.Vector3 => {
+        if (!uid) return new THREE.Vector3(0, 0, castleFallbackZ);
+        return (
+          unitPositionsRef.current.get(uid) ?? new THREE.Vector3(0, 0, castleFallbackZ)
+        ).clone();
       };
 
-      launch(ad.objetivoUid, ad.danio, primaryDied, 0);
-      if (ad.objetivoSecundarioUid !== undefined) {
-        launch(
-          ad.objetivoSecundarioUid,
-          ad.danioSecundario ?? ad.danio,
-          secondaryDied,
-          75
-        );
+      const now = performance.now();
+      const esHada =
+        ad.atacanteId === 'helia' ||
+        ad.atacanteId === 'brisol' ||
+        ad.atacanteId === 'nyra' ||
+        ad.atacanteId === 'lunet';
+
+      const aliveNow = new Set<string>();
+      humano.soldados.forEach((s) => aliveNow.add(s.uid));
+      humano.defensas.forEach((d) => {
+        if (d.pv > 0) aliveNow.add(d.uid);
+      });
+      rival.soldados.forEach((s) => aliveNow.add(s.uid));
+      rival.defensas.forEach((d) => {
+        if (d.pv > 0) aliveNow.add(d.uid);
+      });
+
+      const primaryDied = Boolean(
+        ad.objetivoUid && (!aliveNow.has(ad.objetivoUid) || (ad.esMuerte && ad.objetivoSecundarioUid === undefined))
+      );
+      const secondaryDied = Boolean(
+        ad.objetivoSecundarioUid && !aliveNow.has(ad.objetivoSecundarioUid)
+      );
+      const anyDeath = primaryDied || secondaryDied || ad.esMuerte;
+
+      // Mostrar vínculo visual atacante -> víctima y banner claro de eliminación cuando muere una carta
+      if (anyDeath && (ad.objetivoUid || ad.objetivoSecundarioUid)) {
+        const deadUid = primaryDied ? ad.objetivoUid : secondaryDied ? ad.objetivoSecundarioUid ?? null : ad.objetivoUid;
+        if (deadUid) {
+          const deadMeta = unitMetaRef.current.get(deadUid);
+          const killerMeta = unitMetaRef.current.get(ad.atacanteUid);
+          const natAtq = ad.esRival ? NATURALEZA_LIDER[rival.lider] : NATURALEZA_LIDER[humano.lider];
+          const killerName = ad.esTorreAuto
+            ? 'Torre vigía'
+            : killerMeta?.nombre ?? nombreCarta(ad.atacanteId, natAtq);
+          const deadName = deadMeta?.nombre ?? 'Unidad';
+          const deadDmg = deadUid === ad.objetivoSecundarioUid ? (ad.danioSecundario ?? ad.danio) : ad.danio;
+          const deadPos = resolverDestino(deadUid);
+
+          spawnKillerLink(fromPos, deadPos, ad.esRival);
+          if (primaryDied && secondaryDied && ad.objetivoSecundarioUid) {
+            spawnKillerLink(fromPos, resolverDestino(ad.objetivoSecundarioUid), ad.esRival);
+          }
+
+          const entry: KillFeedEntry = {
+            uid: ad.uid,
+            atacanteId: ad.atacanteId,
+            atacanteNombre: killerName,
+            atacanteEsRival: ad.esRival,
+            victimaId: deadMeta?.idCarta ?? null,
+            victimaNombre: deadName,
+            victimaEsRival: ad.defensorIndice === 1,
+            danio: deadDmg,
+            esTorreAuto: ad.esTorreAuto,
+          };
+          setUltimoKO(entry);
+          if (timerKillFeedRef.current !== null) {
+            window.clearTimeout(timerKillFeedRef.current);
+          }
+          timerKillFeedRef.current = window.setTimeout(() => {
+            setUltimoKO((curr) => (curr && curr.uid === entry.uid ? null : curr));
+          }, 3800);
+        }
       }
-      // Pequeño retroceso visual en el tirador
-      shakesRef.current.push({ uid: ad.atacanteUid, startedAt: now, durationMs: 180 });
-    } else {
-      // === CUERPO A CUERPO ESTILO PERSONA 3 SIMPLIFICADO (CAMPEÓN, GUARDIÁN, ENANO, RESUCITADORA) ===
-      const targetPos = resolverDestino(ad.objetivoUid);
+
+      const esResucitadora = ad.atacanteId === 'resucitadora';
+      const esRango = Boolean(
+        ad.esTorreAuto || ad.esProyectil || ad.atacanteId === 'lancero' || esHada || esResucitadora
+      );
+      const targetPos =
+        ad.lluviaCarril !== undefined
+          ? new THREE.Vector3(LANES_X[ad.lluviaCarril], 0, ad.defensorIndice === 1 ? -3.0 : 3.0)
+          : resolverDestino(ad.objetivoUid);
       const baseRotY = ad.esRival ? Math.PI : 0;
       const dx = targetPos.x - fromPos.x;
       const dz = targetPos.z - fromPos.z;
       const dist = Math.max(0.01, Math.hypot(dx, dz));
-      // Se detiene justo frente al objetivo
-      const stopDist = ad.objetivoUid ? 1.35 : 2.45;
-      const dashTarget = new THREE.Vector3(
-        targetPos.x - (dx / dist) * Math.min(stopDist, dist * 0.4),
-        0,
-        targetPos.z - (dz / dist) * Math.min(stopDist, dist * 0.4)
-      );
       const attackRotY = Math.atan2(dx, dz);
+      const combatNow = combatClockMsRef.current;
 
-      meleeAnimRef.current = {
-        attackerUid: ad.atacanteUid,
-        attackerId: ad.atacanteId,
-        targetUid: ad.objetivoUid,
-        from: fromPos,
-        to: dashTarget,
-        baseRotY,
-        attackRotY,
-        startedAt: now,
-        durationMs: 920,
-        impactFired: false,
-        danio: ad.danio,
-        esMuerte: primaryDied,
-        esSolar: esSolarAtq,
-      };
-    }
+      if (esRango) {
+        // === PROYECTIL: TORRE, ARQUERO/GEMELOS, LLUVIA DE FLECHAS, HADA O RESUCITADORA ===
+        const launch = (targetUid: string | null, dmg: number, esMuerte: boolean, delayOffsetMs = 0) => {
+          const toPos = resolverDestino(targetUid);
+          const targetMeta = targetUid ? unitMetaRef.current.get(targetUid) : undefined;
+          const targetEsAerea = Boolean(targetMeta && esVoladora(targetMeta.idCarta));
+          const start = new THREE.Vector3(
+            fromPos.x,
+            ad.esTorreAuto ? 2.45 : esResucitadora ? 2.85 : esHada ? 2.65 : 1.28,
+            fromPos.z
+          );
+          const end = new THREE.Vector3(toPos.x, targetUid ? (targetEsAerea ? 2.55 : 1.2) : 2.35, toPos.z);
+          const mesh = ad.esTorreAuto
+            ? buildTowerBoltProjectile(esSolarAtq)
+            : esHada || esResucitadora
+              ? buildFairyBoltProjectile(esResucitadora ? false : esSolarAtq)
+              : buildArrowProjectile(esSolarAtq, Boolean(ad.esGemelosDividido));
+          if (esResucitadora) {
+            mesh.scale.setScalar(1.38);
+          }
+          mesh.position.copy(start);
+          vfx.add(mesh);
 
-    // Cámara dinámica: encuadre cercano 3/4 sin que el castillo tape la visión
-    if (settingsRef.current.camaraDinamica && !settingsRef.current.reducirAnimaciones) {
-      const targetPos = resolverDestino(ad.objetivoUid);
-      const midX = THREE.MathUtils.clamp((fromPos.x + targetPos.x) * 0.5, -4.6, 4.6);
-      const midZ = THREE.MathUtils.clamp((fromPos.z + targetPos.z) * 0.5, -6.2, 6.2);
-      const span = Math.hypot(targetPos.x - fromPos.x, targetPos.z - fromPos.z);
-      const sideSign = midX >= 0 ? -1 : 1;
-      const isMelee = !(ad.esTorreAuto || ad.esProyectil || ad.atacanteId === 'lancero' || esHada);
-      const atacaCastilloPropio = ad.defensorIndice === 0 && !ad.objetivoUid;
+          const launchDelay = ad.esTorreAuto ? 0 : esResucitadora ? 1120 : esHada ? 1050 : 1820;
+          projectilesRef.current.push({
+            mesh,
+            from: start,
+            to: end,
+            startedAt: combatNow + launchDelay + delayOffsetMs,
+            durationMs: ad.esTorreAuto ? 900 : esResucitadora ? 1020 : esHada ? 980 : 960,
+            arcHeight: ad.esTorreAuto ? 0.55 : esResucitadora ? 1.35 : esHada ? 1.85 : 2.15,
+            targetUid,
+            danio: dmg,
+            esMuerte,
+            colorHex: ad.esTorreAuto
+              ? esSolarAtq
+                ? 0xffb347
+                : 0x60a5fa
+              : esResucitadora
+                ? 0x5eead4
+                : esHada
+                  ? esSolarAtq
+                    ? 0xffcb66
+                    : 0x7dd3fc
+                  : ad.esGemelosDividido
+                    ? 0xfacc15
+                    : 0xffb347,
+            esHada: esHada || esResucitadora || Boolean(ad.esTorreAuto),
+            esTorreAuto: ad.esTorreAuto,
+          });
+        };
 
-      let focusTarget: THREE.Vector3;
-      let focusPos: THREE.Vector3;
-      if (atacaCastilloPropio) {
-        // Enfocar desde el frente-lateral hacia la puerta del castillo del jugador
-        focusTarget = new THREE.Vector3(midX * 0.35, 1.45, 5.9);
-        focusPos = new THREE.Vector3(sideSign * 5.6, 5.4, 2.8);
+        if (ad.lluviaCarril !== undefined) {
+          const allTargets: string[] = [];
+          if (ad.objetivoUid) allTargets.push(ad.objetivoUid);
+          if (ad.objetivoSecundarioUid) allTargets.push(ad.objetivoSecundarioUid);
+          if (ad.objetivosExtraUids) allTargets.push(...ad.objetivosExtraUids);
+          allTargets.forEach((uidT, iT) => {
+            launch(uidT, ad.danio, !aliveNow.has(uidT), iT * 100);
+          });
+          // Cortina de flechas cayendo del cielo a lo largo de todo el carril
+          const laneX = LANES_X[ad.lluviaCarril];
+          const baseZ = ad.defensorIndice === 1 ? -3.0 : 3.0;
+          for (let k = 0; k < 6; k++) {
+            const offX = ((k % 3) - 1) * 0.9;
+            const offZ = (k < 3 ? -1.15 : 1.05) + (k % 2) * 0.35;
+            const skyFrom = new THREE.Vector3(laneX + offX * 0.8, 9.2 + (k % 2) * 1.1, baseZ + offZ - (ad.esRival ? 1.5 : -1.5));
+            const skyTo = new THREE.Vector3(laneX + offX, 0.25, baseZ + offZ);
+            const arrMesh = buildArrowProjectile(esSolarAtq, true);
+            arrMesh.position.copy(skyFrom);
+            vfx.add(arrMesh);
+            projectilesRef.current.push({
+              mesh: arrMesh,
+              from: skyFrom,
+              to: skyTo,
+              startedAt: combatNow + 1450 + k * 90,
+              durationMs: 720,
+              arcHeight: 0.4,
+              targetUid: null,
+              danio: 0,
+              esMuerte: false,
+              colorHex: 0xfacc15,
+              esHada: false,
+              esTorreAuto: true,
+            });
+          }
+        } else {
+          launch(ad.objetivoUid, ad.danio, primaryDied, 0);
+          if (ad.objetivoSecundarioUid !== undefined) {
+            launch(
+              ad.objetivoSecundarioUid,
+              ad.danioSecundario ?? ad.danio,
+              secondaryDied,
+              180
+            );
+          }
+        }
+
+        if (!ad.esTorreAuto) {
+          castAnimRef.current = {
+            attackerUid: ad.atacanteUid,
+            attackerId: ad.atacanteId,
+            baseRotY,
+            attackRotY,
+            startedAt: combatNow,
+            durationMs: esResucitadora ? 3080 : esHada ? 3050 : 3250,
+          };
+        }
       } else {
-        const zoomDist = THREE.MathUtils.clamp(isMelee ? 5.6 + span * 0.34 : 7.0 + span * 0.4, 5.8, 10.6);
-        focusTarget = new THREE.Vector3(midX, isMelee ? 1.15 : 1.05, midZ);
-        const rawPos = new THREE.Vector3(
-          THREE.MathUtils.clamp(midX + sideSign * (isMelee ? 3.2 : 2.6), -10.5, 10.5),
-          isMelee ? 5.2 : 6.2,
-          THREE.MathUtils.clamp(midZ + zoomDist, 1.4, 15.2)
+        // === COMBATE CUERPO A CUERPO REALISTA POR PERSONAJE (CAMPEÓN, GUARDIÁN, ORIN) ===
+        const stopDist = ad.objetivoUid ? (ad.atacanteId === 'orin' ? 1.6 : 1.44) : 2.45;
+        const dashTarget = new THREE.Vector3(
+          targetPos.x - (dx / dist) * Math.min(stopDist, dist * 0.38),
+          0,
+          targetPos.z - (dz / dist) * Math.min(stopDist, dist * 0.38)
         );
-        focusPos = evitarCastilloJugador(rawPos, focusTarget, sideSign);
+        const duracionMs =
+          ad.atacanteId === 'campeon'
+            ? 3250
+            : ad.atacanteId === 'guardian'
+              ? 3150
+              : ad.atacanteId === 'orin'
+                ? 3380
+                : 3050;
+
+        meleeAnimRef.current = {
+          attackerUid: ad.atacanteUid,
+          attackerId: ad.atacanteId,
+          targetUid: ad.objetivoUid,
+          from: fromPos,
+          to: dashTarget,
+          baseRotY,
+          attackRotY,
+          startedAt: combatNow,
+          durationMs: duracionMs,
+          impactFired: false,
+          danio: ad.danio,
+          esMuerte: primaryDied,
+          esSolar: esSolarAtq,
+        };
       }
-      camTransitionRef.current.active = false;
-      actionFocusRef.current = {
-        goalPos: focusPos,
-        goalTarget: focusTarget,
-        holdUntilMs: now + (isMelee ? 1600 : 1240),
-        returning: false,
-        priority: 'combat',
-      };
+
+      // Cámara cinematográfica 3/4: más lejana y elevada cuando ataca el rival
+      if (settingsRef.current.camaraDinamica && !settingsRef.current.reducirAnimaciones) {
+        const midX = THREE.MathUtils.clamp((fromPos.x + targetPos.x) * 0.5, -4.6, 4.6);
+        const midZ = THREE.MathUtils.clamp((fromPos.z + targetPos.z) * 0.5, -6.2, 6.2);
+        const span = Math.hypot(targetPos.x - fromPos.x, targetPos.z - fromPos.z);
+        const sideSign = midX >= 0 ? -1 : 1;
+        const isMelee = !esRango;
+        const atacaCastilloPropio = ad.defensorIndice === 0 && !ad.objetivoUid;
+        const extraDistRival = ad.esRival ? 4.4 : 0;
+        const extraHRival = ad.esRival ? 2.1 : 0;
+
+        let focusTarget: THREE.Vector3;
+        let focusPos: THREE.Vector3;
+        if (atacaCastilloPropio) {
+          focusTarget = new THREE.Vector3(midX * 0.3, 1.35, 5.8);
+          focusPos = new THREE.Vector3(sideSign * 9.2, 6.4, 1.8);
+        } else {
+          const zoomDist = THREE.MathUtils.clamp(
+            (isMelee ? 4.6 + span * 0.28 : 6.4 + span * 0.34) + extraDistRival,
+            4.8,
+            14.8
+          );
+          focusTarget = new THREE.Vector3(
+            isMelee ? THREE.MathUtils.lerp(fromPos.x, targetPos.x, 0.56) : midX,
+            isMelee ? 1.2 : 1.38,
+            isMelee ? THREE.MathUtils.lerp(fromPos.z, targetPos.z, 0.56) : midZ
+          );
+          const rawPos = new THREE.Vector3(
+            THREE.MathUtils.clamp(
+              focusTarget.x + sideSign * ((isMelee ? 5.9 : 4.8) + (ad.esRival ? 2.0 : 0)),
+              -13.2,
+              13.2
+            ),
+            (isMelee ? 3.7 : 4.5) + extraHRival,
+            THREE.MathUtils.clamp(focusTarget.z + zoomDist, 0.8, 19.4)
+          );
+          focusPos = evitarCastilloJugador(rawPos, focusTarget, sideSign);
+        }
+        camTransitionRef.current.active = false;
+        actionFocusRef.current = {
+          goalPos: focusPos,
+          goalTarget: focusTarget,
+          holdUntilMs: now + (isMelee ? 4150 : ad.atacanteId === 'lancero' ? 3950 : 3580),
+          returning: false,
+          priority: 'combat',
+        };
+      }
+    };
+
+    playAttackRef.current = playAttack;
+
+    const ad = estado.ataqueDirecto;
+    if (!ad || ad.uid === lastAttackUidRef.current) return;
+    lastAttackUidRef.current = ad.uid;
+
+    // Encolar si ya hay una animación principal corriendo para no cortarla jamás
+    if (!ad.esTorreAuto && (meleeAnimRef.current || castAnimRef.current)) {
+      attackQueueRef.current.push(ad);
+      return;
     }
+    playAttack(ad);
   }, [estado.ataqueDirecto, humano.lider, rival.lider]);
 
-  // Acercamiento suave cuando aparece una unidad nueva en el tablero (si no hay combate en curso)
+  // Animaciones de despliegue 3D + acercamiento suave cuando aparecen unidades nuevas
   useEffect(() => {
-    const allUnits: { uid: string; carril: Carril; esRival: boolean; esDefensa: boolean }[] = [];
-    for (const s of humano.soldados) allUnits.push({ uid: s.uid, carril: s.carril, esRival: false, esDefensa: false });
-    for (const d of humano.defensas) allUnits.push({ uid: d.uid, carril: d.carril, esRival: false, esDefensa: true });
-    for (const s of rival.soldados) allUnits.push({ uid: s.uid, carril: s.carril, esRival: true, esDefensa: false });
-    for (const d of rival.defensas) allUnits.push({ uid: d.uid, carril: d.carril, esRival: true, esDefensa: true });
+    const allUnits: { uid: string; id: IdCarta; carril: Carril; esRival: boolean; esDefensa: boolean }[] = [];
+    for (const s of humano.soldados) allUnits.push({ uid: s.uid, id: s.id, carril: s.carril, esRival: false, esDefensa: false });
+    for (const d of humano.defensas) allUnits.push({ uid: d.uid, id: d.id, carril: d.carril, esRival: false, esDefensa: true });
+    for (const s of rival.soldados) allUnits.push({ uid: s.uid, id: s.id, carril: s.carril, esRival: true, esDefensa: false });
+    for (const d of rival.defensas) allUnits.push({ uid: d.uid, id: d.id, carril: d.carril, esRival: true, esDefensa: true });
 
     const prev = knownUnitUidsRef.current;
     const nextSet = new Set(allUnits.map((u) => u.uid));
     knownUnitUidsRef.current = nextSet;
 
-    if (!prev || !settingsRef.current.camaraDinamica || settingsRef.current.reducirAnimaciones) return;
+    if (!prev) return;
+    const nuevas = allUnits.filter((u) => !prev.has(u.uid));
+    if (nuevas.length === 0) return;
+
+    const nowMs = performance.now();
+    const vfx = vfxGroupRef.current;
+    if (!settingsRef.current.reducirAnimaciones) {
+      for (const n of nuevas) {
+        const esAerea = !n.esDefensa && esVoladora(n.id);
+        spawnAnimsRef.current.set(n.uid, {
+          startedAt: nowMs,
+          durationMs: esAerea ? 960 : n.esDefensa ? 900 : 820,
+          esAerea,
+          esDefensa: n.esDefensa,
+        });
+        if (vfx) {
+          const knownP = unitPositionsRef.current.get(n.uid);
+          const sx = knownP ? knownP.x : LANES_X[n.carril];
+          const sz = knownP ? knownP.z : n.esRival ? (n.esDefensa ? -5.1 : -2.6) : (n.esDefensa ? 5.1 : 2.6);
+          const sColor = n.esDefensa ? 0x93c5fd : esAerea ? 0x67e8f9 : 0xfde047;
+          const ring = new THREE.Mesh(
+            new THREE.RingGeometry(0.35, 0.72, 28),
+            new THREE.MeshBasicMaterial({
+              color: sColor,
+              transparent: true,
+              opacity: 0.92,
+              side: THREE.DoubleSide,
+              depthWrite: false,
+            })
+          );
+          ring.rotation.x = -Math.PI / 2;
+          ring.position.set(sx, 0.12, sz);
+          vfx.add(ring);
+          effectsRef.current.push({
+            kind: 'ring',
+            mesh: ring,
+            startedAt: nowMs,
+            durationMs: 760,
+            baseScale: esAerea ? 2.8 : 2.4,
+          });
+        }
+      }
+    }
+
+    if (!settingsRef.current.camaraDinamica || settingsRef.current.reducirAnimaciones) return;
     if (actionFocusRef.current && actionFocusRef.current.priority === 'combat' && !actionFocusRef.current.returning) {
       return;
     }
 
-    const nueva = allUnits.find((u) => !prev.has(u.uid));
-    if (!nueva) return;
-
+    const nueva = nuevas[0];
     const knownPos = unitPositionsRef.current.get(nueva.uid);
     const ux = knownPos ? knownPos.x : LANES_X[nueva.carril];
     const uz = knownPos ? knownPos.z : nueva.esRival ? (nueva.esDefensa ? -5.1 : -2.6) : (nueva.esDefensa ? 5.1 : 2.6);
@@ -1411,14 +1691,18 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
     scene.add(cliffBase);
 
     // Arena táctica central con mapas PBR realistas (cara superior exacta y = 0.0)
+    const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
     const floorMaps = createArenaFloorMaps(true);
+    floorMaps.map.anisotropy = maxAniso;
+    floorMaps.bumpMap.anisotropy = maxAniso;
+    floorMaps.roughnessMap.anisotropy = maxAniso;
     const floorMat = new THREE.MeshStandardMaterial({
       map: floorMaps.map,
       bumpMap: floorMaps.bumpMap,
-      bumpScale: 0.085,
+      bumpScale: 0.14,
       roughnessMap: floorMaps.roughnessMap,
-      roughness: 0.94,
-      metalness: 0.05,
+      roughness: 0.92,
+      metalness: 0.08,
     });
     floorMatRef.current = floorMat;
 
@@ -1427,11 +1711,21 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
     arenaCourt.receiveShadow = true;
     scene.add(arenaCourt);
 
-    // Bordillo de piedra enmarcando el patio de combate sobre la tierra boscosa
-    const courtTrimMat = new THREE.MeshStandardMaterial({ color: 0x3d384f, roughness: 0.72, metalness: 0.2 });
-    const courtTrim = new THREE.Mesh(new THREE.BoxGeometry(15.32, 0.06, 21.72), courtTrimMat);
+    // Bordillo doble de piedra labrada y moldura metálica enmarcando el tablero
+    const courtTrimMat = new THREE.MeshStandardMaterial({ color: 0x353048, roughness: 0.58, metalness: 0.34 });
+    const courtTrim = new THREE.Mesh(new THREE.BoxGeometry(15.42, 0.065, 21.82), courtTrimMat);
     courtTrim.position.y = -0.055;
+    courtTrim.receiveShadow = true;
     scene.add(courtTrim);
+
+    const brassTrimMat = new THREE.MeshStandardMaterial({
+      color: 0xc9a24b,
+      roughness: 0.32,
+      metalness: 0.84,
+    });
+    const brassTrim = new THREE.Mesh(new THREE.BoxGeometry(15.16, 0.045, 21.56), brassTrimMat);
+    brassTrim.position.y = -0.042;
+    scene.add(brassTrim);
 
     // Río mágico animado que fluye entre los dos altares griegos (puramente estético)
     const riverTex = createMagicalRiverTexture(0);
@@ -1527,7 +1821,11 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
           return;
         }
         if (meta.kind === 'lane' && meta.carril !== undefined) {
-          cb.onDesplegarEnCarril?.(meta.carril);
+          if (meta.jugadorIndice === 1) {
+            cb.onLluviaFlechasEnCarril?.(meta.carril);
+          } else {
+            cb.onDesplegarEnCarril?.(meta.carril);
+          }
           return;
         }
         if (meta.kind === 'unit' && meta.uid) {
@@ -1564,6 +1862,11 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
       if (settingsRef.current.pausado) return;
       const t = clock.elapsedTime;
       const nowMs = performance.now();
+      const { particulasActivas: partOn, reducirAnimaciones: redAnim } = settingsRef.current;
+      const isSlowMo = !redAnim && nowMs < slowMoUntilMsRef.current;
+      const effDt = isSlowMo ? dt * 0.22 : dt;
+      combatClockMsRef.current += effDt * 1000;
+      const combatNow = combatClockMsRef.current;
       frameCount += 1;
 
       if (actionFocusRef.current) {
@@ -1571,18 +1874,26 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
         controls.minAzimuthAngle = -Infinity;
         controls.maxAzimuthAngle = Infinity;
         if (!af.returning) {
-          camera.position.lerp(af.goalPos, Math.min(1, dt * 5.2));
-          controls.target.lerp(af.goalTarget, Math.min(1, dt * 5.6));
+          camera.position.x = THREE.MathUtils.damp(camera.position.x, af.goalPos.x, 5.2, dt);
+          camera.position.y = THREE.MathUtils.damp(camera.position.y, af.goalPos.y, 5.2, dt);
+          camera.position.z = THREE.MathUtils.damp(camera.position.z, af.goalPos.z, 5.2, dt);
+          controls.target.x = THREE.MathUtils.damp(controls.target.x, af.goalTarget.x, 5.8, dt);
+          controls.target.y = THREE.MathUtils.damp(controls.target.y, af.goalTarget.y, 5.8, dt);
+          controls.target.z = THREE.MathUtils.damp(controls.target.z, af.goalTarget.z, 5.8, dt);
           if (nowMs >= af.holdUntilMs) {
             af.returning = true;
           }
         } else {
           const base = PRESETS_CAMARA[presetRef.current];
-          const retPos = new THREE.Vector3(...base.pos);
-          const retTarget = new THREE.Vector3(...base.target);
-          camera.position.lerp(retPos, Math.min(1, dt * 4.2));
-          controls.target.lerp(retTarget, Math.min(1, dt * 4.6));
-          if (camera.position.distanceTo(retPos) < 0.08 && controls.target.distanceTo(retTarget) < 0.08) {
+          _camRetPos.set(base.pos[0], base.pos[1], base.pos[2]);
+          _camRetTarget.set(base.target[0], base.target[1], base.target[2]);
+          camera.position.x = THREE.MathUtils.damp(camera.position.x, _camRetPos.x, 3.8, dt);
+          camera.position.y = THREE.MathUtils.damp(camera.position.y, _camRetPos.y, 3.8, dt);
+          camera.position.z = THREE.MathUtils.damp(camera.position.z, _camRetPos.z, 3.8, dt);
+          controls.target.x = THREE.MathUtils.damp(controls.target.x, _camRetTarget.x, 4.2, dt);
+          controls.target.y = THREE.MathUtils.damp(controls.target.y, _camRetTarget.y, 4.2, dt);
+          controls.target.z = THREE.MathUtils.damp(controls.target.z, _camRetTarget.z, 4.2, dt);
+          if (camera.position.distanceTo(_camRetPos) < 0.09 && controls.target.distanceTo(_camRetTarget) < 0.09) {
             actionFocusRef.current = null;
             controls.minAzimuthAngle = -1.1;
             controls.maxAzimuthAngle = 1.1;
@@ -1607,11 +1918,17 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
           }
         }
       }
+      // Acercamiento sutil de FOV durante la cámara lenta del impacto
+      const targetFov = isSlowMo ? 39.2 : 44;
+      if (Math.abs(camera.fov - targetFov) > 0.05) {
+        camera.fov = THREE.MathUtils.damp(camera.fov, targetFov, 7.5, dt);
+        camera.updateProjectionMatrix();
+      }
       controls.update();
 
       // Pequeño punch de cámara al impactar golpe cuerpo a cuerpo
       if (cameraPunchRef.current) {
-        const elapsed = (nowMs - cameraPunchRef.current.startedAt) / 220;
+        const elapsed = (nowMs - cameraPunchRef.current.startedAt) / 260;
         if (elapsed >= 1) {
           cameraPunchRef.current = null;
         } else {
@@ -1621,8 +1938,31 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
         }
       }
 
+      // Animación de derrumbe parcial del castillo al recibir golpe directo
+      if (castleCrumbleRef.current) {
+        const cc = castleCrumbleRef.current;
+        const cObj = castlesRef.current[cc.idx];
+        const cp = (nowMs - cc.startedAt) / cc.durationMs;
+        if (cp >= 1) {
+          if (cObj) {
+            cObj.position.y = cc.baseY;
+            cObj.position.x = 0;
+            cObj.rotation.z = cc.baseRotZ;
+            cObj.rotation.x = 0;
+          }
+          castleCrumbleRef.current = null;
+        } else if (cObj) {
+          const decay = 1 - cp;
+          const quake = Math.sin(nowMs * 0.075) * 0.18 * decay;
+          const sag = Math.sin(cp * Math.PI) * 0.28;
+          cObj.position.x = quake;
+          cObj.position.y = cc.baseY - sag;
+          cObj.rotation.z = cc.baseRotZ + Math.sin(cp * Math.PI) * 0.048 * (cc.idx === 0 ? 1 : -1) + quake * 0.05;
+          cObj.rotation.x = Math.sin(cp * Math.PI) * 0.032 * (cc.idx === 0 ? -1 : 1);
+        }
+      }
+
       // Decoraciones vivas (respetando los ajustes de partículas y animaciones)
-      const { particulasActivas: partOn, reducirAnimaciones: redAnim } = settingsRef.current;
 
       if (partOn && !redAnim) {
         stars.rotation.y += dt * 0.012;
@@ -1668,9 +2008,11 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
         });
       }
 
-      // Animaciones vivas sobre piezas + COREOGRAFÍA PERSONA 3
+      // Animaciones vivas sobre piezas + COREOGRAFÍA EN TIEMPO REAL POR PERSONAJE
       const melee = meleeAnimRef.current;
+      const castAnim = castAnimRef.current;
       let activeMeleeDone = false;
+      let activeCastDone = false;
 
       boardGroup.traverse((obj) => {
         if (!redAnim) {
@@ -1697,10 +2039,10 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
             obj.rotation.x = 0.2 + Math.sin(t * 2.6 + (obj.userData.phaseOffset ?? 0)) * 0.08;
           }
           if (obj.name === 'wing_l') {
-            obj.rotation.y = Math.sin(t * 14 + (obj.userData.phaseOffset ?? 0)) * 0.55;
+            obj.rotation.y = Math.sin(t * 17 + (obj.userData.phaseOffset ?? 0)) * 0.68;
           }
           if (obj.name === 'wing_r') {
-            obj.rotation.y = -Math.sin(t * 14 + (obj.userData.phaseOffset ?? 0)) * 0.55;
+            obj.rotation.y = -Math.sin(t * 17 + (obj.userData.phaseOffset ?? 0)) * 0.68;
           }
           if (obj.name === 'cosmic_ring') {
             obj.rotation.z += dt * 0.85;
@@ -1766,117 +2108,393 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
           }
         }
 
-        // Posición y rotación base de la pieza
+        // Posición y rotación base de la pieza (respetando escala 1.18x y carril aéreo)
         if (obj.userData.unitUid && typeof obj.userData.baseX === 'number') {
           const uid = obj.userData.unitUid as string;
           const bx = obj.userData.baseX as number;
+          const by = typeof obj.userData.baseY === 'number' ? obj.userData.baseY : 0;
           const bz = obj.userData.baseZ as number;
+          const bScale = typeof obj.userData.baseScale === 'number' ? obj.userData.baseScale : 1;
           const bRotY = (obj.userData.baseRotY as number) ?? 0;
           const wPivot = obj.getObjectByName('weapon_pivot');
 
+          // Parpadeo rojo de advertencia cuando una unidad o defensa tiene 1 de vida
+          if (obj.userData.unitLowHp && Array.isArray(obj.userData.blinkMats)) {
+            const pulse = redAnim ? 0.65 : 0.14 + Math.pow(0.5 + 0.5 * Math.sin(t * 7.2 + Number(obj.userData.phaseOffset ?? 0)), 1.6) * 0.88;
+            for (const entry of obj.userData.blinkMats as {
+              mat: THREE.MeshStandardMaterial;
+              baseColor: number;
+              baseIntensity: number;
+            }[]) {
+              entry.mat.emissive.setHex(0xef4444);
+              entry.mat.emissiveIntensity = pulse;
+            }
+          }
+
           if (melee && melee.attackerUid === uid) {
-            const p = (nowMs - melee.startedAt) / melee.durationMs;
+            const p = (combatNow - melee.startedAt) / melee.durationMs;
+            const dispararImpacto = (conTajo: boolean, colorOverride?: number, fuerzaCamara = 0.24) => {
+              if (melee.impactFired) return;
+              melee.impactFired = true;
+              if (!redAnim) {
+                slowMoUntilMsRef.current = nowMs + 680;
+              }
+              const hitPos = melee.targetUid
+                ? unitPositionsRef.current.get(melee.targetUid) ?? melee.to
+                : new THREE.Vector3(0, 0, melee.to.z > 0 ? 7.45 : -7.45);
+              spawnImpactBurst(
+                hitPos,
+                colorOverride ?? (melee.esSolar ? 0xffcb66 : 0x7dd3fc),
+                melee.danio,
+                melee.esMuerte,
+                conTajo,
+                melee.attackRotY
+              );
+              if (melee.targetUid) {
+                shakesRef.current.push({
+                  uid: melee.targetUid,
+                  startedAt: nowMs,
+                  durationMs: melee.esMuerte ? 720 : 560,
+                });
+              } else {
+                triggerCastleCrumble(melee.to.z > 0 ? 0 : 1, melee.danio);
+              }
+              cameraPunchRef.current = {
+                startedAt: nowMs,
+                strength: melee.esMuerte ? fuerzaCamara + 0.14 : fuerzaCamara,
+              };
+            };
+
             if (p >= 1) {
-              obj.position.set(bx, 0, bz);
+              obj.position.set(bx, by, bz);
               obj.rotation.set(0, bRotY, 0);
-              obj.scale.set(1, 1, 1);
+              obj.scale.setScalar(bScale);
               if (wPivot) {
                 wPivot.rotation.x = 0;
                 wPivot.rotation.z = 0;
               }
               activeMeleeDone = true;
-            } else if (p < 0.18) {
-              // Fase 1: Preparación dramática con squash & carga de arma
-              const k = easeOutCubic(p / 0.18);
-              obj.position.set(bx, -0.1 * k, bz);
-              obj.scale.set(1 + 0.08 * k, 1 - 0.12 * k, 1 + 0.08 * k);
-              obj.rotation.set(-0.22 * k, bRotY + (melee.attackRotY - bRotY) * k, 0);
-              if (wPivot) {
-                wPivot.rotation.x = -1.35 * k;
-                wPivot.rotation.z = -0.35 * k;
-              }
-            } else if (p < 0.44) {
-              // Fase 2: Dash veloz con salto y estiramiento ofensivo
-              const k = easeOutCubic((p - 0.18) / 0.26);
-              obj.position.x = THREE.MathUtils.lerp(melee.from.x, melee.to.x, k);
-              obj.position.z = THREE.MathUtils.lerp(melee.from.z, melee.to.z, k);
-              obj.position.y = Math.sin(k * Math.PI) * 0.78;
-              obj.scale.set(0.92, 1.12, 1.06);
-              obj.rotation.set(0.32 * Math.sin(k * Math.PI), melee.attackRotY, 0);
-              if (wPivot) {
-                wPivot.rotation.x = -1.4;
-                wPivot.rotation.z = -0.4;
-              }
-            } else if (p < 0.66) {
-              // Fase 3: Tajo / Golpe descendente con seguimiento y punch de cámara
-              const k = (p - 0.44) / 0.22;
-              const ek = easeOutCubic(k);
-              obj.position.set(melee.to.x, Math.sin(k * Math.PI) * 0.12, melee.to.z);
-              obj.scale.set(1 + 0.12 * (1 - k), 1 - 0.08 * (1 - k), 1 + 0.1 * (1 - k));
-              obj.rotation.set(THREE.MathUtils.lerp(0.28, -0.1, ek), melee.attackRotY, Math.sin(ek * Math.PI) * 0.18);
-              if (wPivot) {
-                wPivot.rotation.x = THREE.MathUtils.lerp(-1.4, 1.85, ek);
-                wPivot.rotation.z = THREE.MathUtils.lerp(-0.4, 0.48, ek);
-              }
-              if (!melee.impactFired) {
-                melee.impactFired = true;
-                const hitPos = melee.targetUid
-                  ? unitPositionsRef.current.get(melee.targetUid) ?? melee.to
-                  : new THREE.Vector3(0, 0, melee.to.z > 0 ? 7.45 : -7.45);
-                spawnImpactBurst(
-                  hitPos,
-                  melee.esSolar ? 0xffcb66 : 0x7dd3fc,
-                  melee.danio,
-                  melee.esMuerte,
-                  true,
-                  melee.attackRotY
-                );
-                if (melee.targetUid) {
-                  shakesRef.current.push({
-                    uid: melee.targetUid,
-                    startedAt: nowMs,
-                    durationMs: melee.esMuerte ? 480 : 400,
-                  });
+            } else if (melee.attackerId === 'campeon') {
+              // CAMPEÓN: giro suave -> caminata firme -> preparación alta -> tajo pesado (cámara lenta) -> retorno ágil
+              const turnRot = lerpAngle(bRotY, melee.attackRotY, Math.min(1, p / 0.16));
+              if (p < 0.44) {
+                const k = easeInOutQuad(p / 0.44);
+                const paso = Math.sin(k * Math.PI * 5);
+                obj.position.x = THREE.MathUtils.lerp(melee.from.x, melee.to.x, k);
+                obj.position.z = THREE.MathUtils.lerp(melee.from.z, melee.to.z, k);
+                obj.position.y = by + Math.abs(paso) * 0.14;
+                obj.scale.setScalar(bScale);
+                obj.rotation.set(0.14 + Math.abs(paso) * 0.05, turnRot, paso * 0.08);
+                if (wPivot) {
+                  wPivot.rotation.x = -0.35 - k * 0.85;
+                  wPivot.rotation.z = -0.25;
                 }
-                cameraPunchRef.current = {
-                  startedAt: nowMs,
-                  strength: melee.esMuerte ? 0.36 : 0.22,
-                };
+              } else if (p < 0.6) {
+                const k = easeOutCubic((p - 0.44) / 0.16);
+                obj.position.set(melee.to.x, by + 0.06 * k, melee.to.z);
+                obj.rotation.set(-0.2 * k, melee.attackRotY, -0.18 * k);
+                obj.scale.set((1 + 0.06 * k) * bScale, (1 - 0.05 * k) * bScale, bScale);
+                if (wPivot) {
+                  wPivot.rotation.x = THREE.MathUtils.lerp(-1.2, -1.65, k);
+                  wPivot.rotation.z = -0.38;
+                }
+              } else if (p < 0.78) {
+                const k = (p - 0.6) / 0.18;
+                const ek = easeOutCubic(k);
+                obj.position.set(melee.to.x, by + (1 - ek) * 0.08, melee.to.z);
+                obj.rotation.set(THREE.MathUtils.lerp(-0.2, 0.28, ek), melee.attackRotY, Math.sin(ek * Math.PI) * 0.24);
+                obj.scale.set((1.06 - 0.06 * ek) * bScale, (0.96 + 0.04 * ek) * bScale, bScale);
+                if (wPivot) {
+                  wPivot.rotation.x = THREE.MathUtils.lerp(-1.65, 1.9, ek);
+                  wPivot.rotation.z = THREE.MathUtils.lerp(-0.38, 0.55, ek);
+                }
+                if (k >= 0.25) dispararImpacto(true, undefined, 0.26);
+              } else {
+                const k = easeOutCubic((p - 0.78) / 0.22);
+                obj.position.x = THREE.MathUtils.lerp(melee.to.x, bx, k);
+                obj.position.z = THREE.MathUtils.lerp(melee.to.z, bz, k);
+                obj.position.y = by + Math.sin(k * Math.PI) * 0.42;
+                obj.scale.setScalar(bScale);
+                obj.rotation.set(-0.2 * Math.sin(k * Math.PI), lerpAngle(melee.attackRotY, bRotY, k), 0);
+                if (wPivot) {
+                  wPivot.rotation.x = THREE.MathUtils.lerp(1.9, 0, k);
+                  wPivot.rotation.z = THREE.MathUtils.lerp(0.55, 0, k);
+                }
+              }
+            } else if (melee.attackerId === 'guardian') {
+              // GUARDIÁN: giro suave -> marcha acorazada -> embestida/estocada -> retroceso ágil
+              const turnRot = lerpAngle(bRotY, melee.attackRotY, Math.min(1, p / 0.16));
+              if (p < 0.48) {
+                const k = easeInOutQuad(p / 0.48);
+                const paso = Math.sin(k * Math.PI * 4);
+                obj.position.x = THREE.MathUtils.lerp(melee.from.x, melee.to.x, k);
+                obj.position.z = THREE.MathUtils.lerp(melee.from.z, melee.to.z, k);
+                obj.position.y = by + Math.abs(paso) * 0.08;
+                obj.scale.set(1.02 * bScale, 0.98 * bScale, 1.02 * bScale);
+                obj.rotation.set(0.18, turnRot, paso * 0.06);
+                if (wPivot) {
+                  wPivot.rotation.x = -0.55;
+                  wPivot.rotation.z = 0.08;
+                }
+              } else if (p < 0.74) {
+                const k = (p - 0.48) / 0.26;
+                const ek = Math.sin(k * Math.PI);
+                const dirX = Math.sin(melee.attackRotY) * 0.28 * ek;
+                const dirZ = Math.cos(melee.attackRotY) * 0.28 * ek;
+                obj.position.set(melee.to.x + dirX, by + 0.05 * ek, melee.to.z + dirZ);
+                obj.rotation.set(0.32 * ek, melee.attackRotY, 0);
+                obj.scale.set((1 + 0.07 * ek) * bScale, (1 - 0.05 * ek) * bScale, (1 + 0.08 * ek) * bScale);
+                if (wPivot) {
+                  wPivot.rotation.x = THREE.MathUtils.lerp(-0.55, 1.72, Math.min(1, k * 1.6));
+                  wPivot.rotation.z = 0.1;
+                }
+                if (k >= 0.28) dispararImpacto(false, melee.esSolar ? 0xfbbf24 : 0x60a5fa, 0.22);
+              } else {
+                const k = easeOutCubic((p - 0.74) / 0.26);
+                obj.position.x = THREE.MathUtils.lerp(melee.to.x, bx, k);
+                obj.position.z = THREE.MathUtils.lerp(melee.to.z, bz, k);
+                obj.position.y = by + Math.sin(k * Math.PI) * 0.22;
+                obj.scale.setScalar(bScale);
+                obj.rotation.set(-0.12 * Math.sin(k * Math.PI), lerpAngle(melee.attackRotY, bRotY, k), 0);
+                if (wPivot) {
+                  wPivot.rotation.x = THREE.MathUtils.lerp(1.72, 0, k);
+                  wPivot.rotation.z = THREE.MathUtils.lerp(0.1, 0, k);
+                }
+              }
+            } else if (melee.attackerId === 'orin') {
+              // ORIN: giro suave -> carrera -> salto con martillo -> impacto sísmico -> retorno
+              const turnRot = lerpAngle(bRotY, melee.attackRotY, Math.min(1, p / 0.15));
+              if (p < 0.4) {
+                const k = easeInOutQuad(p / 0.4);
+                const paso = Math.sin(k * Math.PI * 6);
+                obj.position.x = THREE.MathUtils.lerp(melee.from.x, melee.to.x, k);
+                obj.position.z = THREE.MathUtils.lerp(melee.from.z, melee.to.z, k);
+                obj.position.y = by + Math.abs(paso) * 0.16;
+                obj.scale.set(1.04 * bScale, 0.96 * bScale, 1.04 * bScale);
+                obj.rotation.set(0.22, turnRot, paso * 0.14);
+                if (wPivot) {
+                  wPivot.rotation.x = -0.6 - k * 0.9;
+                  wPivot.rotation.z = -0.2;
+                }
+              } else if (p < 0.62) {
+                const k = easeOutCubic((p - 0.4) / 0.22);
+                obj.position.set(melee.to.x, by + Math.sin(k * Math.PI * 0.85) * 1.15, melee.to.z);
+                obj.rotation.set(-0.28 * k, melee.attackRotY, 0);
+                obj.scale.set(0.95 * bScale, 1.12 * bScale, 0.95 * bScale);
+                if (wPivot) {
+                  wPivot.rotation.x = THREE.MathUtils.lerp(-1.5, -2.05, k);
+                  wPivot.rotation.z = 0;
+                }
+              } else if (p < 0.78) {
+                const k = easeOutCubic((p - 0.62) / 0.16);
+                obj.position.set(melee.to.x, by + THREE.MathUtils.lerp(0.65, 0, k), melee.to.z);
+                obj.rotation.set(THREE.MathUtils.lerp(-0.28, 0.34, k), melee.attackRotY, 0);
+                obj.scale.set((1.16 - 0.16 * k) * bScale, (0.84 + 0.16 * k) * bScale, (1.16 - 0.16 * k) * bScale);
+                if (wPivot) {
+                  wPivot.rotation.x = THREE.MathUtils.lerp(-2.05, 1.95, k);
+                }
+                if (k >= 0.4) dispararImpacto(false, 0xf59e0b, 0.34);
+              } else {
+                const k = easeOutCubic((p - 0.78) / 0.22);
+                obj.position.x = THREE.MathUtils.lerp(melee.to.x, bx, k);
+                obj.position.z = THREE.MathUtils.lerp(melee.to.z, bz, k);
+                obj.position.y = by + Math.sin(k * Math.PI) * 0.6;
+                obj.scale.setScalar(bScale);
+                obj.rotation.set(-0.18 * Math.sin(k * Math.PI), lerpAngle(melee.attackRotY, bRotY, k), 0);
+                if (wPivot) {
+                  wPivot.rotation.x = THREE.MathUtils.lerp(1.95, 0, k);
+                  wPivot.rotation.z = 0;
+                }
               }
             } else {
-              // Fase 4: Salto acrobático de retorno al pedestal original
-              const k = easeInOutQuad((p - 0.66) / 0.34);
-              obj.position.x = THREE.MathUtils.lerp(melee.to.x, bx, k);
-              obj.position.z = THREE.MathUtils.lerp(melee.to.z, bz, k);
-              obj.position.y = Math.sin(k * Math.PI) * 1.05;
-              obj.scale.set(1, 1, 1);
-              obj.rotation.set(-0.22 * Math.sin(k * Math.PI), THREE.MathUtils.lerp(melee.attackRotY, bRotY, k), 0);
+              const turnRot = lerpAngle(bRotY, melee.attackRotY, Math.min(1, p / 0.16));
+              if (p < 0.42) {
+                const k = easeInOutQuad(p / 0.42);
+                obj.position.x = THREE.MathUtils.lerp(melee.from.x, melee.to.x, k);
+                obj.position.z = THREE.MathUtils.lerp(melee.from.z, melee.to.z, k);
+                obj.position.y = by + Math.abs(Math.sin(k * Math.PI * 4)) * 0.14;
+                obj.scale.setScalar(bScale);
+                obj.rotation.set(0.18, turnRot, 0);
+              } else if (p < 0.72) {
+                const k = (p - 0.42) / 0.3;
+                obj.position.set(melee.to.x, by + Math.sin(k * Math.PI) * 0.12, melee.to.z);
+                obj.rotation.set(0.22 * Math.sin(k * Math.PI), melee.attackRotY, 0);
+                if (wPivot) wPivot.rotation.x = THREE.MathUtils.lerp(-1.2, 1.8, easeOutCubic(k));
+                if (k >= 0.25) dispararImpacto(true);
+              } else {
+                const k = easeOutCubic((p - 0.72) / 0.28);
+                obj.position.x = THREE.MathUtils.lerp(melee.to.x, bx, k);
+                obj.position.z = THREE.MathUtils.lerp(melee.to.z, bz, k);
+                obj.position.y = by + Math.sin(k * Math.PI) * 0.42;
+                obj.scale.setScalar(bScale);
+                obj.rotation.set(0, lerpAngle(melee.attackRotY, bRotY, k), 0);
+                if (wPivot) wPivot.rotation.x = THREE.MathUtils.lerp(1.8, 0, k);
+              }
+            }
+          } else if (castAnim && castAnim.attackerUid === uid) {
+            // Coreografía a distancia SIN CORTES: Arquero apunta y tensa lento, Hada gira y lanza, Resucitadora alza báculo
+            const cp = (combatNow - castAnim.startedAt) / castAnim.durationMs;
+            const bowArrow = obj.getObjectByName('bow_arrow');
+            const bowString = obj.getObjectByName('bow_string');
+            if (cp >= 1) {
+              obj.position.set(bx, by, bz);
+              obj.rotation.set(0, bRotY, 0);
+              obj.scale.setScalar(bScale);
               if (wPivot) {
-                wPivot.rotation.x = THREE.MathUtils.lerp(1.85, 0, k);
-                wPivot.rotation.z = THREE.MathUtils.lerp(0.48, 0, k);
+                wPivot.rotation.x = 0;
+                wPivot.rotation.z = 0;
+              }
+              if (bowArrow) {
+                bowArrow.visible = true;
+                bowArrow.position.z = 0.16;
+              }
+              if (bowString) bowString.position.x = -0.02;
+              activeCastDone = true;
+            } else if (castAnim.attackerId === 'resucitadora') {
+              const lift = Math.sin(cp * Math.PI);
+              obj.position.set(bx, by + lift * 0.45, bz);
+              obj.scale.setScalar(bScale);
+              obj.rotation.set(
+                -0.12 * lift,
+                cp < 0.78
+                  ? lerpAngle(bRotY, castAnim.attackRotY, Math.min(1, cp / 0.25))
+                  : lerpAngle(castAnim.attackRotY, bRotY, (cp - 0.78) / 0.22),
+                0
+              );
+              if (wPivot) {
+                wPivot.rotation.x = -1.2 * lift;
+                wPivot.rotation.z = Math.sin(cp * Math.PI * 2) * 0.25;
+              }
+            } else if (castAnim.attackerId === 'lancero') {
+              const fig = obj.getObjectByName('unit_figure');
+              if (fig) {
+                fig.rotation.x = 0;
+                fig.position.y = 0.18;
+                fig.position.z = 0;
+              }
+              let curRotY = bRotY;
+              let leanX = 0;
+              let shiftBack = 0;
+              let bowTiltX = 0;
+              let drawPull = 0;
+              let arrowVis = true;
+
+              if (cp < 0.18) {
+                const k = easeInOutQuad(cp / 0.18);
+                curRotY = lerpAngle(bRotY, castAnim.attackRotY, k);
+                bowTiltX = -0.06 * k;
+              } else if (cp < 0.56) {
+                const k = easeInOutQuad((cp - 0.18) / 0.38);
+                curRotY = castAnim.attackRotY;
+                bowTiltX = THREE.MathUtils.lerp(-0.06, -0.26, k);
+                leanX = -0.14 * k;
+                shiftBack = -0.12 * k;
+                drawPull = k;
+              } else if (cp < 0.68) {
+                curRotY = castAnim.attackRotY;
+                bowTiltX = -0.26;
+                leanX = -0.14;
+                shiftBack = -0.12;
+                drawPull = 0;
+                arrowVis = false;
+              } else {
+                const k = easeOutCubic((cp - 0.68) / 0.32);
+                curRotY = lerpAngle(castAnim.attackRotY, bRotY, k);
+                const recoil = Math.sin(Math.min(1, k * 2.2) * Math.PI) * 0.14;
+                leanX = -0.14 * (1 - k) + recoil * 0.55;
+                shiftBack = -0.12 * (1 - k) - recoil;
+                bowTiltX = THREE.MathUtils.lerp(-0.26, 0, k);
+                drawPull = 0;
+                arrowVis = k > 0.65;
+              }
+
+              obj.position.set(
+                bx + Math.sin(castAnim.attackRotY) * shiftBack,
+                by + Math.abs(shiftBack) * 0.12,
+                bz + Math.cos(castAnim.attackRotY) * shiftBack
+              );
+              obj.scale.setScalar(bScale);
+              obj.rotation.set(leanX, curRotY, 0);
+              if (wPivot) wPivot.rotation.x = bowTiltX;
+              if (bowArrow) {
+                bowArrow.visible = arrowVis;
+                bowArrow.position.z = 0.16 - drawPull * 0.24;
+              }
+              if (bowString) {
+                bowString.position.x = -0.02 - drawPull * 0.14;
+              }
+            } else {
+              // Hada: elevación y giro suave sin cortes
+              const lift = Math.sin(cp * Math.PI);
+              obj.position.set(bx, by + lift * 0.65, bz);
+              obj.scale.setScalar(bScale);
+              obj.rotation.set(
+                0.18 * lift,
+                cp < 0.8
+                  ? lerpAngle(bRotY, castAnim.attackRotY, Math.min(1, cp / 0.22)) + Math.sin(cp * Math.PI * 2) * 0.34
+                  : lerpAngle(castAnim.attackRotY, bRotY, (cp - 0.8) / 0.2),
+                0
+              );
+              if (wPivot) {
+                wPivot.rotation.x = THREE.MathUtils.lerp(-0.9, 0.9, cp);
               }
             }
           } else {
             // Aplicar zamarreo y retroceso si la unidad fue golpeada recientemente
             const shake = shakesRef.current.find((s) => s.uid === uid);
-            obj.scale.set(1, 1, 1);
+            obj.scale.setScalar(bScale);
+            const skyArrow = obj.getObjectByName('idle_sky_arrow');
+            if (skyArrow) skyArrow.visible = false;
             if (shake) {
               const sp = (nowMs - shake.startedAt) / shake.durationMs;
               if (sp < 1) {
                 const amp = (1 - sp) * 0.32;
                 obj.position.set(
                   bx + Math.sin(nowMs * 0.085) * amp,
-                  Math.sin(sp * Math.PI) * 0.14,
+                  by + Math.sin(sp * Math.PI) * 0.14,
                   bz + Math.cos(nowMs * 0.09) * amp * 0.6
                 );
                 obj.rotation.set(-Math.sin(sp * Math.PI) * 0.28, bRotY, Math.sin(nowMs * 0.09) * amp * 0.45);
               } else {
-                obj.position.set(bx, 0, bz);
+                obj.position.set(bx, by, bz);
                 obj.rotation.set(0, bRotY, 0);
               }
             } else {
-              obj.position.set(bx, 0, bz);
-              obj.rotation.set(0, bRotY, 0);
+              const spawn = spawnAnimsRef.current.get(uid);
+              if (spawn && !redAnim) {
+                const sp = (nowMs - spawn.startedAt) / spawn.durationMs;
+                if (sp >= 1) {
+                  spawnAnimsRef.current.delete(uid);
+                  obj.position.set(bx, by, bz);
+                  obj.rotation.set(0, bRotY, 0);
+                  obj.scale.setScalar(bScale);
+                } else if (spawn.esAerea) {
+                  const ek = easeOutCubic(sp);
+                  obj.position.set(bx, by + (1 - ek) * 4.2, bz + (1 - ek) * 0.8);
+                  obj.rotation.set(0.22 * (1 - ek), bRotY + (1 - ek) * Math.PI * 1.4, 0);
+                  obj.scale.setScalar(bScale * (0.45 + 0.55 * ek));
+                } else if (spawn.esDefensa) {
+                  const ek = easeOutCubic(sp);
+                  const settle = Math.sin(sp * Math.PI) * 0.14 * (1 - sp);
+                  obj.position.set(bx, by - (1 - ek) * 2.3 + settle, bz);
+                  obj.rotation.set(0, bRotY, Math.sin(sp * Math.PI * 6) * 0.03 * (1 - sp));
+                  obj.scale.setScalar(bScale * (0.85 + 0.15 * ek));
+                } else {
+                  const ek = easeOutCubic(sp);
+                  const bounce = sp > 0.55 ? Math.sin(((sp - 0.55) / 0.45) * Math.PI) * 0.36 : 0;
+                  const sq = sp > 0.52 && sp < 0.72 ? Math.sin(((sp - 0.52) / 0.2) * Math.PI) : 0;
+                  obj.position.set(bx, by + (1 - ek) * 2.8 + bounce, bz);
+                  obj.rotation.set(0, bRotY + (1 - ek) * 0.8, 0);
+                  obj.scale.set(
+                    bScale * (0.5 + 0.5 * ek + sq * 0.12),
+                    bScale * (0.5 + 0.5 * ek - sq * 0.14),
+                    bScale * (0.5 + 0.5 * ek + sq * 0.12)
+                  );
+                }
+              } else {
+                obj.position.set(bx, by, bz);
+                obj.rotation.set(0, bRotY, 0);
+              }
 
               // === ANIMACIONES COSMÉTICAS DE REPOSO POR TIPO DE PERSONAJE ===
               const cardId = obj.userData.unitCardId as IdCarta | undefined;
@@ -1886,20 +2504,18 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
 
               if (!redAnim && !dormido && cardId) {
                 const esHadaIdle =
-                  cardId === 'helia' || cardId === 'brisol' || cardId === 'nyra' || cardId === 'lunet';
+                  cardId === 'helia' || cardId === 'brisol' || cardId === 'nyra' || cardId === 'lunet' || cardId === 'resucitadora';
 
                 if (esHadaIdle && fig) {
-                  // Hadas: de repente vuelan más alto en su mismo lugar con un giro suave
                   const ciclo = (t + po * 1.4) % 7.5;
                   if (ciclo > 4.6 && ciclo < 6.9) {
                     const f = (ciclo - 4.6) / 2.3;
                     const lift = Math.sin(f * Math.PI);
-                    obj.position.y = lift * 0.82;
+                    obj.position.y = by + lift * 0.58;
                     obj.rotation.y = bRotY + Math.sin(f * Math.PI * 2) * 0.52;
                   }
                   if (wPivot) wPivot.rotation.x = 0;
                 } else if (cardId === 'campeon') {
-                  // Campeón: levanta su arma periódicamente en señal de motivación
                   const ciclo = (t + po * 1.7) % 6.8;
                   if (wPivot) {
                     if (ciclo > 4.2 && ciclo < 6.2) {
@@ -1907,29 +2523,75 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
                       const lift = Math.sin(f * Math.PI);
                       wPivot.rotation.x = -0.15 - lift * 1.28;
                       wPivot.rotation.z = -0.22 + lift * 0.34;
-                      obj.position.y = lift * 0.08;
+                      obj.position.y = by + lift * 0.08;
                     } else {
                       wPivot.rotation.x = -0.15;
                       wPivot.rotation.z = -0.22;
                     }
                   }
                 } else if (cardId === 'lancero' && fig) {
-                  // Arqueros: de vez en cuando se acuestan a flojear y vuelven a levantarse
-                  const ciclo = (t + po * 2.1) % 9.5;
-                  if (ciclo > 5.0 && ciclo < 8.4) {
-                    const f = (ciclo - 5.0) / 3.4;
+                  // Arqueros: alterna entre (a) acostarse a flojear y (b) disparar hacia arriba y esquivarlo cómicamente
+                  const ciclo = (t + po * 2.1) % 19.5;
+                  if (ciclo > 4.0 && ciclo < 7.4) {
+                    const f = (ciclo - 4.0) / 3.4;
                     const restAmt = Math.min(1, Math.sin(f * Math.PI) * 2.2);
                     fig.rotation.x = -1.28 * restAmt;
                     fig.position.y = 0.18 + 0.1 * restAmt;
                     fig.position.z = -0.18 * restAmt;
+                    if (wPivot) wPivot.rotation.x = 0;
+                  } else if (ciclo > 10.2 && ciclo < 15.6) {
+                    const f = (ciclo - 10.2) / 5.4;
+                    fig.position.y = 0.18;
+                    fig.position.z = 0;
+                    if (f < 0.24) {
+                      const k = easeInOutQuad(f / 0.24);
+                      fig.rotation.x = -0.45 * k;
+                      if (wPivot) wPivot.rotation.x = -1.45 * k;
+                    } else if (f < 0.34) {
+                      fig.rotation.x = -0.45;
+                      if (wPivot) wPivot.rotation.x = -1.45;
+                      if (skyArrow) {
+                        const af = (f - 0.24) / 0.1;
+                        skyArrow.visible = true;
+                        skyArrow.rotation.x = 0;
+                        skyArrow.position.set(0.18, 1.4 + af * 3.8, 0.1);
+                      }
+                    } else if (f < 0.56) {
+                      const k = easeOutCubic((f - 0.34) / 0.22);
+                      fig.rotation.x = THREE.MathUtils.lerp(-0.45, -0.25, k);
+                      if (wPivot) wPivot.rotation.x = THREE.MathUtils.lerp(-1.45, 0, k);
+                      if (skyArrow) {
+                        const af = (f - 0.34) / 0.22;
+                        skyArrow.visible = true;
+                        skyArrow.rotation.x = 0;
+                        skyArrow.position.set(0.14, 5.2 + Math.sin(af * Math.PI * 0.5) * 1.4, 0.08);
+                      }
+                    } else if (f < 0.78) {
+                      const af = (f - 0.56) / 0.22;
+                      const dodge = Math.sin(af * Math.PI);
+                      fig.rotation.x = 0;
+                      obj.position.x = bx + dodge * 0.72;
+                      obj.position.y = by + Math.sin(af * Math.PI) * 0.28;
+                      obj.rotation.z = -dodge * 0.42;
+                      if (wPivot) wPivot.rotation.x = 0;
+                      if (skyArrow) {
+                        skyArrow.visible = af < 0.92;
+                        skyArrow.rotation.x = Math.PI;
+                        skyArrow.position.set(0.05, THREE.MathUtils.lerp(6.4, 0.35, af * af), 0.04);
+                      }
+                    } else {
+                      const k = easeOutCubic((f - 0.78) / 0.22);
+                      fig.rotation.x = 0;
+                      obj.rotation.z = THREE.MathUtils.lerp(-0.08, 0, k);
+                      if (wPivot) wPivot.rotation.x = 0;
+                    }
                   } else {
                     fig.rotation.x = 0;
                     fig.position.y = 0.18;
                     fig.position.z = 0;
+                    if (wPivot) wPivot.rotation.x = 0;
                   }
-                  if (wPivot) wPivot.rotation.x = 0;
                 } else if (cardId === 'guardian') {
-                  // Guardián: gira la cabeza a los lados buscando peligro
                   const headGroup = obj.getObjectByName('head_group');
                   if (headGroup) {
                     const ciclo = (t + po * 1.3) % 5.6;
@@ -1958,11 +2620,18 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
       if (activeMeleeDone) {
         meleeAnimRef.current = null;
       }
+      if (activeCastDone) {
+        castAnimRef.current = null;
+      }
+      if (!meleeAnimRef.current && !castAnimRef.current && attackQueueRef.current.length > 0) {
+        const nextAd = attackQueueRef.current.shift();
+        if (nextAd) playAttackRef.current?.(nextAd);
+      }
 
       // Actualizar proyectiles 3D (flechas y orbes de hada)
       const nextProj: ProjectileAnim[] = [];
       for (const pr of projectilesRef.current) {
-        const p = (nowMs - pr.startedAt) / pr.durationMs;
+        const p = (combatNow - pr.startedAt) / pr.durationMs;
         if (p < 0) {
           pr.mesh.visible = false;
           nextProj.push(pr);
@@ -2060,11 +2729,16 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
               shakesRef.current.push({ uid: pr.targetUid, startedAt: nowMs, durationMs: 260 });
             }
           } else {
+            if (!redAnim) {
+              slowMoUntilMsRef.current = nowMs + 640;
+            }
             spawnImpactBurst(pr.to, pr.colorHex, pr.danio, pr.esMuerte, !pr.esHada, 0);
             if (pr.targetUid) {
-              shakesRef.current.push({ uid: pr.targetUid, startedAt: nowMs, durationMs: 320 });
+              shakesRef.current.push({ uid: pr.targetUid, startedAt: nowMs, durationMs: 420 });
+            } else {
+              triggerCastleCrumble(pr.to.z > 0 ? 0 : 1, pr.danio);
             }
-            cameraPunchRef.current = { startedAt: nowMs, strength: pr.esMuerte ? 0.16 : 0.08 };
+            cameraPunchRef.current = { startedAt: nowMs, strength: pr.esMuerte ? 0.18 : 0.1 };
           }
           vfxGroup.remove(pr.mesh);
           disposeObject3D(pr.mesh);
@@ -2140,18 +2814,37 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
           const m = (fx.mesh as THREE.Mesh).material as THREE.MeshBasicMaterial;
           m.opacity = p < 0.55 ? 0.95 : (1 - (p - 0.55) / 0.45) * 0.95;
         } else if (fx.kind === 'shard' && fx.velocity) {
-          fx.velocity.y -= dt * 11.2;
-          fx.mesh.position.addScaledVector(fx.velocity, dt);
+          fx.velocity.y -= effDt * 11.2;
+          fx.mesh.position.addScaledVector(fx.velocity, effDt);
           if (fx.mesh.position.y < 0.12) {
             fx.mesh.position.y = 0.12;
             fx.velocity.y *= -0.35;
             fx.velocity.x *= 0.7;
             fx.velocity.z *= 0.7;
           }
-          fx.mesh.rotation.x += dt * 7.5;
-          fx.mesh.rotation.y += dt * 5.8;
+          fx.mesh.rotation.x += effDt * 7.5;
+          fx.mesh.rotation.y += effDt * 5.8;
           const m = (fx.mesh as THREE.Mesh).material as THREE.MeshBasicMaterial;
           m.opacity = p < 0.65 ? 0.95 : (1 - (p - 0.65) / 0.35) * 0.95;
+        } else if (fx.kind === 'rubble' && fx.velocity) {
+          fx.velocity.y -= dt * 11.8;
+          fx.mesh.position.addScaledVector(fx.velocity, dt);
+          if (fx.mesh.position.y < 0.14) {
+            fx.mesh.position.y = 0.14;
+            fx.velocity.y *= -0.32;
+            fx.velocity.x *= 0.62;
+            fx.velocity.z *= 0.62;
+          }
+          fx.mesh.rotation.x += dt * 5.2;
+          fx.mesh.rotation.z += dt * 4.4;
+          const m = (fx.mesh as THREE.Mesh).material as THREE.MeshStandardMaterial;
+          m.opacity = p < 0.62 ? 1 : (1 - (p - 0.62) / 0.38);
+        } else if (fx.kind === 'dust' && fx.velocity) {
+          fx.mesh.position.addScaledVector(fx.velocity, dt);
+          const sc = 0.75 + easeOutCubic(p) * (fx.baseScale ?? 2.2);
+          fx.mesh.scale.setScalar(sc);
+          const m = (fx.mesh as THREE.Mesh).material as THREE.MeshBasicMaterial;
+          m.opacity = (1 - Math.pow(p, 0.85)) * 0.56;
         }
         nextFx.push(fx);
       }
@@ -2218,12 +2911,12 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
     const atmo =
       faseNorm === 0
         ? {
-            bg: 0x3b2640, // Amanecer cálido violeta-ámbar
-            keyCol: 0xffe4b0,
-            keyInt: 2.05,
-            hemiCol: 0xffeed6,
-            hemiGnd: 0x5c3723,
-            rimCol: 0xff9e66,
+            bg: 0x52312a, // Amanecer cálido solar ámbar-terracota
+            keyCol: 0xffe2a0,
+            keyInt: 2.48,
+            hemiCol: 0xffe8c2,
+            hemiGnd: 0x6b3e22,
+            rimCol: 0xffaa4c,
             crysCol: 0xffcb66,
             crysEm: 0xff7b1a,
             moteCol: 0xffe484,
@@ -2231,11 +2924,11 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
           }
         : faseNorm === 1
           ? {
-              bg: 0x1c163a, // Crepúsculo índigo-amatista
-              keyCol: 0xcabdff,
-              keyInt: 1.55,
-              hemiCol: 0xa78bfa,
-              hemiGnd: 0x1d173d,
+              bg: 0x18133e, // Crepúsculo lunar índigo-amatista
+              keyCol: 0xcbd5ff,
+              keyInt: 1.92,
+              hemiCol: 0x93c5fd,
+              hemiGnd: 0x181338,
               rimCol: 0x818cf8,
               crysCol: 0xc4b5fd,
               crysEm: 0x6d28d9,
@@ -2244,11 +2937,11 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
             }
           : faseNorm === 2
             ? {
-                bg: 0x1d354d, // Mediodía solar brillante
-                keyCol: 0xfff5d4,
-                keyInt: 2.3,
-                hemiCol: 0xe6fbff,
-                hemiGnd: 0x3b5933,
+                bg: 0x285175, // Mediodía solar radiante
+                keyCol: 0xfff6cf,
+                keyInt: 2.78,
+                hemiCol: 0xfff3d6,
+                hemiGnd: 0x456335,
                 rimCol: 0xffd166,
                 crysCol: 0x5eead4,
                 crysEm: 0x0d9488,
@@ -2256,11 +2949,11 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
                 esDiaDecor: true,
               }
             : {
-                bg: 0x081028, // Eclipse astral cobalto-plata
-                keyCol: 0xa8dbff,
-                keyInt: 1.48,
+                bg: 0x060f2b, // Eclipse lunar plata-cobalto intenso
+                keyCol: 0xb8e2ff,
+                keyInt: 1.82,
                 hemiCol: 0x7dd3fc,
-                hemiGnd: 0x0e1a3a,
+                hemiGnd: 0x0c193a,
                 rimCol: 0x38bdf8,
                 crysCol: 0x7dd3fc,
                 crysEm: 0x0284c7,
@@ -2269,9 +2962,15 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
               };
 
     scene.background = new THREE.Color(atmo.bg);
-    scene.fog = new THREE.FogExp2(atmo.bg, 0.0135);
+    scene.fog = new THREE.FogExp2(atmo.bg, 0.0115);
 
     const newFloorMaps = createArenaFloorMaps(faseNorm);
+    const maxAniso = rendererRef.current
+      ? Math.min(8, rendererRef.current.capabilities.getMaxAnisotropy())
+      : 8;
+    newFloorMaps.map.anisotropy = maxAniso;
+    newFloorMaps.bumpMap.anisotropy = maxAniso;
+    newFloorMaps.roughnessMap.anisotropy = maxAniso;
     floorMat.map?.dispose();
     floorMat.bumpMap?.dispose();
     floorMat.roughnessMap?.dispose();
@@ -2288,11 +2987,11 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
 
     const lightScale = EXPOSICION_POR_BRILLO[settingsRef.current.brilloEscena].lightScale;
     baseLightIntsRef.current = {
-      key: atmo.keyInt * 0.86,
-      hemi: 0.78,
-      rim: 0.84,
-      river: faseNorm === 3 ? 4.8 : 4.0,
-      altar: 3.3,
+      key: atmo.keyInt * 0.92,
+      hemi: atmo.esDiaDecor ? 0.92 : 0.88,
+      rim: atmo.esDiaDecor ? 1.05 : 1.28,
+      river: faseNorm === 3 ? 5.2 : 4.2,
+      altar: 3.6,
     };
 
     key.color.setHex(atmo.keyCol);
@@ -2403,19 +3102,34 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
       decor.add(isl);
     });
 
-    // Astrolabio celestial gigante en el horizonte rival
-    const astro = buildAstrolabeRing(diaDecor);
-    astro.position.set(0, 6.4, -27.5);
-    decor.add(astro);
-
-    // Sol (Día) o Luna creciente (Noche) decorativa visible alrededor del tablero según la fase
+    // Sol majestuoso (Día) o Luna creciente (Noche) reemplazando la antigua estrella gigante del horizonte
     const celestial = buildPhaseCelestialBody(diaDecor);
-    celestial.position.set(diaDecor ? -12.6 : 12.6, 3.6, -6.8);
-    celestial.scale.setScalar(0.74);
-    celestial.rotation.set(-0.42, diaDecor ? 0.34 : -0.34, 0);
+    celestial.position.set(0, diaDecor ? 9.2 : 8.6, -25.5);
+    celestial.scale.setScalar(diaDecor ? 1.92 : 1.78);
+    celestial.rotation.set(-0.08, 0, 0);
     const rays = celestial.getObjectByName('celestial_rays');
-    if (rays) rays.userData.celestialSpeed = diaDecor ? 0.14 : -0.09;
+    if (rays) rays.userData.celestialSpeed = diaDecor ? 0.13 : -0.08;
     decor.add(celestial);
+
+    // Haces volumétricos solares (Día) o lunares (Noche) bañando suavemente el tablero
+    const beamColor = diaDecor ? 0xffcb66 : 0x7dd3fc;
+    [-6.2, 0, 6.2].forEach((bx, bi) => {
+      const beam = new THREE.Mesh(
+        new THREE.ConeGeometry(bi === 1 ? 5.2 : 3.8, 28, 20, 1, true),
+        new THREE.MeshBasicMaterial({
+          color: beamColor,
+          transparent: true,
+          opacity: diaDecor ? 0.085 : 0.068,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        })
+      );
+      beam.position.set(bx, 11.2, -10.5 + Math.abs(bi - 1) * 1.4);
+      beam.rotation.x = 0.56;
+      beam.rotation.z = (bi - 1) * -0.22;
+      decor.add(beam);
+    });
   }, [estado.fase, diaActual, humano.lider, rival.lider]);
 
   // Aplica cambios de brillo y partículas en vivo sin reiniciar WebGL
@@ -2504,6 +3218,7 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
       castle.position.set(0, 0, castleZ);
       castle.rotation.y = faceCenterRotY;
       castle.userData.hitMeta = { kind: 'castle', jugadorIndice: idx } satisfies HitMeta;
+      castlesRef.current[idx] = castle;
       group.add(castle);
 
       // Resaltar castillo rival según la regla de carril del atacante
@@ -2594,12 +3309,32 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
               (modo.tipo === 'MARTILLO' && inutil) ||
               (modo.tipo === 'EDIFICIO' && modo.accion === 'reparar' && inutil));
 
+          const defDanioPreview =
+            idx === 1 && atacanteActivo && esObjetivoAtaque && modo.tipo === 'ATACAR'
+              ? calcularDanioAUnidad(estado, humano, atacanteActivo, def, rival)
+              : idx === 1 && esObjetivoAtaque && modo.tipo === 'DIVIDIR_GEMELOS'
+                ? def.inmune ? 0 : REGLAS.danioArquerosGemelosDividido
+                : null;
+          const defEsLetal =
+            defDanioPreview !== null && defDanioPreview >= def.pv + def.escudo;
+
           if (esElegidoHada || esPrimeroGemelos) {
             dMesh.add(crearAnilloSeleccion(0xfacc15, 1.12, 0.98));
+          } else if (defEsLetal) {
+            dMesh.add(crearAnilloSeleccion(0xef4444, 1.18, 1.0));
           } else if (esObjetivoHada || esObjetivoAtaque) {
             dMesh.add(crearAnilloSeleccion(0xf97316, 1.06));
           } else if (esObjetivoAliado) {
             dMesh.add(crearAnilloSeleccion(0x22d3ee, 1.06));
+          }
+
+          if (def.pv === 1 && !inutil) {
+            habilitarParpadeoRojo(dMesh);
+            dMesh.userData.unitUid = def.uid;
+            dMesh.userData.baseX = dx;
+            dMesh.userData.baseZ = defZ;
+            dMesh.userData.baseRotY = faceCenterRotY;
+            dMesh.add(crearAnilloSeleccion(0xef4444, 1.02, 0.85));
           }
 
           const defTitulo = nombreCarta(def.id, NATURALEZA_LIDER[j.lider]);
@@ -2609,27 +3344,25 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
             esRival: idx === 1,
           });
           const badge = createUnitBadgeSprite({
-            titulo: defTitulo,
             pv: Math.max(0, def.pv),
             pvMax: pvMaxEfectivos(j, def),
             escudo: def.escudo,
-            borderColor: esPrimeroGemelos ? '#facc15' : inutil ? '#64748b' : colorHexPorCarta(def.id),
-            tag: esPrimeroGemelos
-              ? '1º · -3'
-              : inutil
-                ? 'ROTA'
-                : def.id === 'torre'
-                  ? 'AUTO -1'
-                  : modo.tipo === 'DIVIDIR_GEMELOS' && idx === 1
-                    ? modo.primerObjetivoUid === undefined
-                      ? '-3'
-                      : '2º · -3'
-                    : undefined,
+            borderColor: colorHexPorCarta(def.id),
             esRival: idx === 1,
+            esCritico: def.pv === 1 && !inutil,
           });
-          badge.scale.set(idx === 1 ? 3.35 : 2.65, idx === 1 ? 1.29 : 1.02, 1);
-          badge.position.set(0, idx === 1 ? 2.75 : 2.6, 0);
+          badge.scale.set(idx === 1 ? 1.85 : 1.66, idx === 1 ? 0.38 : 0.34, 1);
+          badge.position.set(0, idx === 1 ? 2.55 : 2.42, 0);
           dMesh.add(badge);
+
+          if (defDanioPreview !== null) {
+            const koTag = createLethalTagSprite(
+              defEsLetal ? `KO -${defDanioPreview}` : `-${defDanioPreview}`,
+              defEsLetal
+            );
+            koTag.position.set(0, idx === 1 ? 3.04 : 2.9, 0);
+            dMesh.add(koTag);
+          }
           group.add(dMesh);
         });
       });
@@ -2637,7 +3370,7 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
       // Soldados y Hadas posicionados por carril y cruce de puente
       const solsByCell = new Map<string, typeof j.soldados>();
       j.soldados.forEach((sol) => {
-        const key = `${sol.carril}_${sol.avanzado ? 1 : 0}`;
+        const key = `${sol.carril}_${sol.avanzado ? 1 : 0}_${esVoladora(sol.id) ? 1 : 0}`;
         const list = solsByCell.get(key) ?? [];
         list.push(sol);
         solsByCell.set(key, list);
@@ -2652,21 +3385,25 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
         const formation = laneFormationOffsets(list.length, signoZ, tieneGuardiaAlFrente);
         list.forEach((sol, i) => {
           const piece = buildUnitPiece(sol, esSolar, mats);
-          const esHada =
-            sol.id === 'helia' || sol.id === 'brisol' || sol.id === 'nyra' || sol.id === 'lunet';
+          const esAerea = esVoladora(sol.id);
           const slot = formation[i] ?? { x: 0, z: 0 };
           const baseX = LANES_X[sol.carril] + slot.x;
+          const baseY = esAerea ? 1.55 : 0;
           const rowZ = sol.avanzado ? solAvanzadoZ : solZ;
           const baseZ = rowZ + slot.z;
           const baseRotY = faceCenterRotY;
-          piece.position.set(baseX, 0, baseZ);
+          const unitScale = 1.18;
+          piece.position.set(baseX, baseY, baseZ);
           piece.rotation.y = baseRotY;
+          piece.scale.setScalar(unitScale);
           piece.userData.unitUid = sol.uid;
           piece.userData.unitCardId = sol.id;
           piece.userData.unitDormido = sol.turnosDormido > 0;
           piece.userData.phaseOffset = i * 1.15 + idx * 0.7;
           piece.userData.baseX = baseX;
+          piece.userData.baseY = baseY;
           piece.userData.baseZ = baseZ;
+          piece.userData.baseScale = unitScale;
           piece.userData.baseRotY = baseRotY;
           piece.userData.hitMeta = {
             kind: 'unit',
@@ -2674,9 +3411,51 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
             uid: sol.uid,
             esDefensa: false,
           } satisfies HitMeta;
-          const posVec = new THREE.Vector3(baseX, 0, baseZ);
+          const posVec = new THREE.Vector3(baseX, baseY, baseZ);
           newPosMap.set(sol.uid, posVec);
           localSolPos.set(sol.uid, posVec);
+
+          // Sombra de contacto + anillo celeste/dorado de carril aéreo bajo las hadas voladoras
+          if (esAerea) {
+            const groundShadow = new THREE.Mesh(
+              new THREE.CircleGeometry(0.56, 20),
+              new THREE.MeshBasicMaterial({
+                color: 0x050a18,
+                transparent: true,
+                opacity: 0.42,
+                depthWrite: false,
+              })
+            );
+            groundShadow.rotation.x = -Math.PI / 2;
+            groundShadow.position.set(baseX, 0.032, baseZ);
+            group.add(groundShadow);
+
+            const airRing = new THREE.Mesh(
+              new THREE.RingGeometry(0.68, 0.8, 28),
+              new THREE.MeshBasicMaterial({
+                color: esSolar ? 0xfde68a : 0x7dd3fc,
+                transparent: true,
+                opacity: 0.56,
+                side: THREE.DoubleSide,
+                depthWrite: false,
+              })
+            );
+            airRing.rotation.x = -Math.PI / 2;
+            airRing.position.set(baseX, 0.038, baseZ);
+            group.add(airRing);
+
+            const tether = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.018, 0.045, baseY * 0.92, 6),
+              new THREE.MeshBasicMaterial({
+                color: esSolar ? 0xfde68a : 0x7dd3fc,
+                transparent: true,
+                opacity: 0.28,
+                depthWrite: false,
+              })
+            );
+            tether.position.set(baseX, baseY * 0.46, baseZ);
+            group.add(tether);
+          }
 
           // Domo translúcido cian si el Guardián está cubriendo a un aliado (mismo carril)
           if (sol.cubriendoUid) {
@@ -2727,7 +3506,7 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
           const fig = piece.getObjectByName('unit_figure');
           if (fig) {
             fig.userData.phaseOffset = i * 1.15 + idx * 0.7;
-            if (esHada) fig.userData.hoverFairy = true;
+            if (esAerea) fig.userData.hoverFairy = true;
           }
           piece.traverse((ch) => {
             if (ch.name === 'cape' || ch.name === 'wing_l' || ch.name === 'wing_r') {
@@ -2752,6 +3531,7 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
             idx === 1 &&
             ((modo.tipo === 'ATACAR' && enRangoCarril) ||
               (modo.tipo === 'SOPOR' && sol.turnosDormido === 0) ||
+              (modo.tipo === 'HADA_SOPOR' && modo.opcion === 'dormir_enemigo' && sol.turnosDormido === 0) ||
               (modo.tipo === 'DIVIDIR_GEMELOS' && !esPrimeroGemelos && enRangoCarril));
           const esObjetivoCubrir =
             idx === 0 &&
@@ -2772,14 +3552,34 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
                 modo.idCarta === 'guardian' &&
                 Boolean(modo.entrarCubriendo) &&
                 !sol.cubriendoUid) ||
+              (modo.tipo === 'DESPLEGAR' &&
+                modo.idCarta === 'lancero' &&
+                puedeFusionarArqueroDesdeMano(estado, humano, modo.indiceMano, sol.uid)) ||
+              (modo.tipo === 'CURAR_HADA' && sol.pv < pvMaxEfectivos(humano, sol)) ||
+              (modo.tipo === 'HADA_SOPOR' && modo.opcion === 'dormir_aliado' && sol.turnosDormido === 0) ||
               (modo.tipo === 'UNIR_GEMELOS' &&
                 puedeUnirArqueros(estado, humano, modo.uidOrigen, sol.uid)) ||
               modo.tipo === 'JOYA' ||
               modo.tipo === 'PRESTADA' ||
               (modo.tipo === 'EDIFICIO' && modo.accion !== 'reparar'));
 
+          const protectorObj = idx === 1 ? obtenerProtectorDe(rival, sol.uid) : null;
+          const objetivoDanioReal = protectorObj ?? sol;
+          const solDanioPreview =
+            idx === 1 && atacanteActivo && esObjetivoAtaque && modo.tipo === 'ATACAR'
+              ? calcularDanioAUnidad(estado, humano, atacanteActivo, objetivoDanioReal, rival)
+              : idx === 1 && esObjetivoAtaque && modo.tipo === 'DIVIDIR_GEMELOS'
+                ? objetivoDanioReal.inmune ? 0 : REGLAS.danioArquerosGemelosDividido
+                : null;
+          const solEsLetal =
+            solDanioPreview !== null &&
+            !protectorObj &&
+            solDanioPreview >= sol.pv + sol.escudo + (sol.mantoTrascender ?? 0);
+
           if (seleccionado || esElegidoHada || esPrimeroGemelos) {
             piece.add(crearAnilloSeleccion(0xfacc15, 0.98, 0.98));
+          } else if (solEsLetal) {
+            piece.add(crearAnilloSeleccion(0xef4444, 1.08, 1.0));
           } else if (esObjetivoHada || esObjetivoAtaque) {
             piece.add(crearAnilloSeleccion(0xf97316, 0.94, 0.92));
           } else if (esObjetivoCubrir) {
@@ -2792,33 +3592,16 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
             piece.add(crearAnilloSeleccion(0x4ade80, 0.86, 0.65));
           }
 
+          if (sol.pv === 1) {
+            habilitarParpadeoRojo(piece);
+            piece.add(crearAnilloSeleccion(0xef4444, 0.88, 0.82));
+          }
+
           const tituloUnidad =
             sol.nombrePropio ??
             (sol.arquerosGemelos
               ? 'Gemelos'
               : nombreCarta(sol.id, NATURALEZA_LIDER[j.lider]));
-
-          const badgeTag = esPrimeroGemelos
-            ? '1º · -3'
-            : modo.tipo === 'DIVIDIR_GEMELOS' && idx === 1
-              ? modo.primerObjetivoUid === undefined
-                ? '-3'
-                : '2º · -3'
-              : esObjetivoCubrir
-                ? tipoCob === 'prestado'
-                  ? 'ESC. +3'
-                  : 'CUBRE 6'
-                : sol.cubriendoUid
-                  ? '🛡 CUBRE'
-                  : sol.prestandoEscudoUid
-                    ? 'SIN ESC.'
-                    : (sol.escudoPrestado ?? 0) > 0
-                      ? `ESC +${sol.escudoPrestado}`
-                      : sol.avanzado
-                        ? 'PUENTE'
-                        : sol.arquerosGemelos
-                          ? 'GEMELOS'
-                          : undefined;
 
           unitMetaRef.current.set(sol.uid, {
             nombre: tituloUnidad,
@@ -2827,28 +3610,30 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
           });
 
           const badge = createUnitBadgeSprite({
-            titulo: tituloUnidad,
-            atq: ataqueEfectivoDe(estado, j, sol),
             pv: sol.pv,
             pvMax: pvMaxEfectivos(j, sol),
             escudo: sol.escudo,
             escudoPrestado: sol.escudoPrestado,
-            borderColor: esPrimeroGemelos
-              ? '#facc15'
-              : sol.cubriendoUid
-                ? '#38bdf8'
-                : sol.prestandoEscudoUid || (sol.escudoPrestado ?? 0) > 0
-                  ? '#22d3ee'
-                  : colorHexPorCarta(sol.id),
-            tag: badgeTag,
+            borderColor: colorHexPorCarta(sol.id),
             esRival: idx === 1,
-            dormido: sol.turnosDormido > 0,
+            esCritico: sol.pv === 1,
           });
-          badge.scale.set(idx === 1 ? 3.25 : 2.55, idx === 1 ? 1.25 : 0.98, 1);
-          badge.position.set(0, idx === 1 ? 2.42 : 2.28, 0);
+          badge.scale.set(idx === 1 ? 1.74 : 1.58, idx === 1 ? 0.36 : 0.34, 1);
+          badge.position.set(0, idx === 1 ? 2.18 : 2.08, 0);
           piece.add(badge);
 
-          // Signos 3D flotantes sobre el personaje para mostrar aumentos, escudos y protecciones
+          if (solDanioPreview !== null) {
+            const label = protectorObj
+              ? `→Prot -${solDanioPreview}`
+              : solEsLetal
+                ? `KO -${solDanioPreview}`
+                : `-${solDanioPreview}`;
+            const koTag = createLethalTagSprite(label, solEsLetal);
+            koTag.position.set(0, idx === 1 ? 2.58 : 2.48, 0);
+            piece.add(koTag);
+          }
+
+          // Signos 3D flotantes compactos sobre la barra fina (aumentos, escudos, protecciones)
           const unitSigns: { kind: StatusSignKind; text: string }[] = [];
           if (sol.bonusAtaque > 0) {
             unitSigns.push({ kind: 'atq', text: `+${sol.bonusAtaque}` });
@@ -2871,14 +3656,14 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
 
           if (unitSigns.length > 0) {
             const shown = unitSigns.slice(0, 3);
+            const signY = solDanioPreview !== null ? (idx === 1 ? 3.04 : 2.94) : (idx === 1 ? 2.58 : 2.46);
             shown.forEach((s, si) => {
               const sp = createStatusIconSprite(s.kind, s.text);
-              const off = (si - (shown.length - 1) / 2) * 0.92;
-              sp.position.set(off, idx === 1 ? 3.32 : 3.06, 0);
+              const off = (si - (shown.length - 1) / 2) * 0.86;
+              sp.position.set(off, signY, 0);
               sp.renderOrder = 26;
               piece.add(sp);
             });
-            // Aura luminosa sutil bajo la unidad potenciada o escudada
             const auraColor = sol.bonusAtaque > 0 ? 0xfbbf24 : (sol.escudo > 0 || (sol.escudoPrestado ?? 0) > 0 || sol.mantoTrascender > 0) ? 0x38bdf8 : 0xc084fc;
             const auraRing = new THREE.Mesh(
               new THREE.TorusGeometry(0.68, 0.045, 8, 28),
@@ -2950,26 +3735,49 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
     renderSide(rival, 1);
     renderSide(humano, 0);
 
-    // === PLATAFORMAS 3D INTERACTIVAS PARA DESPLEGAR CARTA EN CARRIL (TOCAR CARTA -> TOCAR CARRIL) ===
+    // === PLATAFORMAS 3D INTERACTIVAS PARA DESPLEGAR CARTA EN CARRIL (3 terrestre / 2 aéreo no excluyentes) ===
     if (modo.tipo === 'DESPLEGAR') {
       const def = CARTAS[modo.idCarta];
-      const padZ = def.tipo === 'defensa' ? 4.75 : 2.55;
+      const esCartaAerea = def.tipo !== 'defensa' && esVoladora(modo.idCarta);
+      const maxCupo = esCartaAerea ? REGLAS.maxVoladoresPorCarril : REGLAS.maxTerrestresPorCarril;
+      const padZ = def.tipo === 'defensa' ? 4.75 : esCartaAerea ? 2.15 : 2.85;
       ([0, 1, 2] as Carril[]).forEach((c) => {
         const px = LANES_X[c];
+        const ocupado =
+          def.tipo === 'defensa'
+            ? humano.defensas.filter((d) => d.carril === c).length
+            : contarEnCarrilPorTipo(humano, c, esCartaAerea);
+        const libre =
+          def.tipo === 'defensa' ? true : cupoLibreEnCarril(humano, modo.idCarta, c);
         const padGroup = new THREE.Group();
-        padGroup.position.set(px, 0.06, padZ);
+        padGroup.position.set(px, esCartaAerea ? 0.35 : 0.06, padZ);
         padGroup.userData.hitMeta = {
           kind: 'lane',
           jugadorIndice: 0,
           carril: c,
         } satisfies HitMeta;
 
+        const baseColor = !libre
+          ? 0xef4444
+          : def.tipo === 'defensa'
+            ? 0x3b82f6
+            : esCartaAerea
+              ? 0x22d3ee
+              : 0xfacc15;
+        const borderColor = !libre
+          ? 0xfca5a5
+          : def.tipo === 'defensa'
+            ? 0x93c5fd
+            : esCartaAerea
+              ? 0x67e8f9
+              : 0xfef08a;
+
         const padBase = new THREE.Mesh(
           new THREE.BoxGeometry(2.3, 0.09, 1.85),
           new THREE.MeshBasicMaterial({
-            color: def.tipo === 'defensa' ? 0x3b82f6 : 0xfacc15,
+            color: baseColor,
             transparent: true,
-            opacity: 0.34,
+            opacity: libre ? 0.34 : 0.16,
             depthWrite: false,
           })
         );
@@ -2978,24 +3786,82 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
         const padBorder = new THREE.Mesh(
           new THREE.RingGeometry(0.95, 1.15, 28),
           new THREE.MeshBasicMaterial({
-            color: def.tipo === 'defensa' ? 0x93c5fd : 0xfef08a,
+            color: borderColor,
             transparent: true,
-            opacity: 0.92,
+            opacity: libre ? 0.92 : 0.45,
             side: THREE.DoubleSide,
             depthWrite: false,
           })
         );
         padBorder.rotation.x = -Math.PI / 2;
         padBorder.position.y = 0.05;
-        padBorder.userData.pulse = true;
+        padBorder.userData.pulse = libre;
+        padGroup.add(padBorder);
+
+        const tagBase = c === 0 ? 'IZQ' : c === 1 ? 'CENTRO' : 'DER';
+        const tagTexto =
+          def.tipo === 'defensa'
+            ? tagBase
+            : `${tagBase} ${ocupado}/${maxCupo}`;
+        const lbl = buildDamageNumberSprite(
+          tagTexto,
+          !libre ? '#fca5a5' : def.tipo === 'defensa' ? '#93c5fd' : esCartaAerea ? '#67e8f9' : '#fef08a'
+        );
+        lbl.scale.set(1.75, 0.72, 1);
+        lbl.position.y = 0.95;
+        padGroup.add(lbl);
+
+        group.add(padGroup);
+      });
+    }
+
+    // === PLATAFORMAS 3D PARA LLUVIA DE FLECHAS DE ARQUEROS GEMELOS ===
+    if (modo.tipo === 'LLUVIA_FLECHAS') {
+      ([0, 1, 2] as Carril[]).forEach((c) => {
+        const cant =
+          rival.soldados.filter((s) => s.carril === c).length +
+          rival.defensas.filter((d) => d.pv > 0 && d.carril === c).length;
+        const px = LANES_X[c];
+        const padGroup = new THREE.Group();
+        padGroup.position.set(px, 0.08, -3.2);
+        padGroup.userData.hitMeta = {
+          kind: 'lane',
+          jugadorIndice: 1,
+          carril: c,
+        } satisfies HitMeta;
+
+        const padBase = new THREE.Mesh(
+          new THREE.BoxGeometry(2.5, 0.09, 4.4),
+          new THREE.MeshBasicMaterial({
+            color: cant > 0 ? 0xf59e0b : 0x475569,
+            transparent: true,
+            opacity: cant > 0 ? 0.28 : 0.12,
+            depthWrite: false,
+          })
+        );
+        padGroup.add(padBase);
+
+        const padBorder = new THREE.Mesh(
+          new THREE.RingGeometry(1.02, 1.24, 28),
+          new THREE.MeshBasicMaterial({
+            color: cant > 0 ? 0xfef08a : 0x94a3b8,
+            transparent: true,
+            opacity: cant > 0 ? 0.95 : 0.4,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          })
+        );
+        padBorder.rotation.x = -Math.PI / 2;
+        padBorder.position.y = 0.06;
+        padBorder.userData.pulse = cant > 0;
         padGroup.add(padBorder);
 
         const lbl = buildDamageNumberSprite(
-          c === 0 ? 'IZQ' : c === 1 ? 'CENTRO' : 'DER',
-          def.tipo === 'defensa' ? '#93c5fd' : '#fef08a'
+          cant > 0 ? `LLUVIA · ${cant}` : 'VACÍO',
+          cant > 0 ? '#fde047' : '#94a3b8'
         );
-        lbl.scale.set(1.5, 0.72, 1);
-        lbl.position.y = 0.95;
+        lbl.scale.set(1.9, 0.76, 1);
+        lbl.position.y = 1.65;
         padGroup.add(lbl);
 
         group.add(padGroup);
@@ -3132,7 +3998,7 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
           mesh: orbGroup,
           from: fromPos,
           to: toPos,
-          startedAt: now + delayMs,
+          startedAt: combatClockMsRef.current + delayMs,
           durationMs: 620,
           arcHeight: 2.5,
           targetUid: uid,
@@ -3497,7 +4363,7 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
         </div>
       )}
 
-      {/* Barra lateral épica ornamentada (borde derecho) — deja todo el fondo del tablero despejado */}
+      {/* Barra horizontal compacta y discreta de acciones de carta (sin invadir el tablero) */}
       {(() => {
         const selUnidad =
           esMiTurno && modo.tipo === 'ATACAR'
@@ -3506,6 +4372,7 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
         const tieneAccionesUnidad = Boolean(
           puedeAtacarPueblo ||
             puedeInvocarHadaSeleccionado ||
+            puedeCurarHadaSeleccionado ||
             puedeDividirGemelosSeleccionado ||
             puedeUnirGemelosSeleccionado ||
             puedeCubrirSeleccionado ||
@@ -3515,290 +4382,288 @@ export const Arena3D: React.FC<Arena3DProps> = (props) => {
             puedeSacrificarSeleccionado ||
             (selUnidad && selUnidad.turnosDormido === 0)
         );
-        const bordeOrnamental = diaActual
-          ? 'border-[#e5b84b]/80 shadow-[0_8px_24px_rgba(0,0,0,0.65),inset_0_0_0_1px_rgba(255,229,153,0.32),0_0_12px_rgba(245,176,65,0.22)]'
-          : 'border-[#8ac2ff]/80 shadow-[0_8px_24px_rgba(0,0,0,0.68),inset_0_0_0_1px_rgba(191,226,255,0.32),0_0_12px_rgba(96,165,250,0.22)]';
-        const gemaCresta = diaActual
-          ? 'border-[#ffe299] bg-gradient-to-br from-[#f5c451] to-[#a6530d]'
-          : 'border-[#cfe8ff] bg-gradient-to-br from-[#7cc4ff] to-[#1e40af]';
-        const separadorOrnamental = diaActual ? 'via-[#e5b84b]/55' : 'via-[#8ac2ff]/55';
-        const etiquetaSeccion = diaActual ? 'text-[#f8d786]' : 'text-[#a8d4ff]';
-
         if (!tieneAccionesUnidad && !hayModo) return null;
 
+        const btnBase =
+          'inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-bold leading-none whitespace-nowrap cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed transition-colors';
+
         return (
-          <aside
+          <div
             aria-label="Acciones rápidas"
-            className="absolute right-1.5 sm:right-2 top-11 bottom-12 z-10 flex items-center pointer-events-none"
+            className="absolute bottom-2 left-1/2 -translate-x-1/2 z-15 max-w-[calc(100%-130px)] pointer-events-none flex flex-col items-center gap-1"
           >
-            <div className="relative pointer-events-auto flex flex-col items-stretch max-h-full">
-              {/* Submenú de cambio de carril abierto hacia la izquierda (fuera del scroll para no recortarse) */}
-              {menuCarrilAbierto && selUnidad && selUnidad.turnosDormido === 0 && (
-                <div className="absolute right-full mr-2 bottom-4 w-[142px] rounded-xl border-2 border-[#38bdf8]/80 bg-[#091224]/98 p-1.5 shadow-[0_10px_28px_rgba(0,0,0,0.75)] flex flex-col gap-1 z-30">
-                  <div className="flex items-center justify-between px-1 pb-0.5 border-b border-white/10">
-                    <span className="font-display text-[9.5px] font-bold uppercase tracking-wider text-[#93c5fd]">
-                      Mover ({REGLAS.costeCambiarCarril}h)
-                    </span>
+            {/* Submenú compacto de cambio de carril flotando justo encima */}
+            {menuCarrilAbierto && selUnidad && selUnidad.turnosDormido === 0 && (
+              <div className="pointer-events-auto inline-flex items-center gap-1 rounded-lg border border-[#38bdf8]/75 bg-[#091224]/96 px-1.5 py-1 shadow-xl">
+                <span className="text-[9px] font-bold text-[#93c5fd] px-1">
+                  {REGLAS.costeCambiarCarril}h:
+                </span>
+                {([0, 1, 2] as Carril[]).map((c) => {
+                  const esActual = selUnidad.carril === c;
+                  return (
                     <button
+                      key={c}
                       type="button"
-                      onClick={() => setMenuCarrilAbierto(false)}
-                      aria-label="Cerrar selector de carril"
-                      className="text-[#94a3b8] hover:text-white cursor-pointer"
+                      disabled={esActual || humano.horas < REGLAS.costeCambiarCarril}
+                      onClick={() => {
+                        setMenuCarrilAbierto(false);
+                        onCambiarCarril(selUnidad.uid, c);
+                      }}
+                      className={`px-2 py-1 rounded text-[9.5px] font-bold cursor-pointer disabled:cursor-not-allowed ${
+                        esActual
+                          ? 'bg-[#38bdf8]/25 text-[#7dd3fc] border border-[#38bdf8]/50'
+                          : 'bg-white/8 hover:bg-[#38bdf8] hover:text-[#081226] text-[#e2e8f0] disabled:opacity-35'
+                      }`}
                     >
-                      <X className="w-3 h-3" />
+                      {nombreCarril(c)}
                     </button>
-                  </div>
-                  {([0, 1, 2] as Carril[]).map((c) => {
-                    const esActual = selUnidad.carril === c;
-                    return (
-                      <button
-                        key={c}
-                        type="button"
-                        disabled={esActual || humano.horas < REGLAS.costeCambiarCarril}
-                        onClick={() => {
-                          setMenuCarrilAbierto(false);
-                          onCambiarCarril(selUnidad.uid, c);
-                        }}
-                        className={`w-full text-left px-2 py-1.5 rounded-lg text-[10.5px] font-bold cursor-pointer disabled:cursor-not-allowed transition-colors ${
-                          esActual
-                            ? 'bg-[#38bdf8]/22 text-[#7dd3fc] border border-[#38bdf8]/55'
-                            : 'bg-white/6 hover:bg-[#38bdf8] hover:text-[#081226] text-[#e2e8f0] disabled:opacity-35'
-                        }`}
-                      >
-                        {nombreCarril(c)}{esActual ? ' (actual)' : ''}
-                      </button>
-                    );
-                  })}
-                </div>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => setMenuCarrilAbierto(false)}
+                  aria-label="Cerrar selector de carril"
+                  className="p-0.5 text-[#94a3b8] hover:text-white cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+
+            <div
+              className={`pointer-events-auto flex flex-wrap items-center justify-center gap-1 rounded-xl border px-1.5 py-1 shadow-[0_8px_22px_rgba(0,0,0,0.72)] ${
+                diaActual
+                  ? 'border-[#e5b84b]/75 bg-[#12162b]/94'
+                  : 'border-[#8ac2ff]/75 bg-[#0c1428]/94'
+              }`}
+            >
+              {puedeAtacarPueblo && (
+                <button
+                  type="button"
+                  onClick={callbacksRef.current.onClickPuebloRival}
+                  className={`${btnBase} border-[#fca5a5]/75 bg-[#991b1b] hover:bg-[#b91c1c] text-white`}
+                >
+                  <Castle className="w-3 h-3" />
+                  <span>-{danioAlPueblo}</span>
+                </button>
+              )}
+              {puedeInvocarHadaSeleccionado && onInvocarHadaCampeon && (
+                <button
+                  type="button"
+                  onClick={onInvocarHadaCampeon}
+                  title="Invocar un Hada al campo (1h)"
+                  className={`${btnBase} border-[#fde68a]/80 bg-[#b45309] hover:bg-[#d97706] text-[#fffbeb]`}
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>Hada 1h</span>
+                </button>
+              )}
+              {puedeDividirGemelosSeleccionado && (
+                <button
+                  type="button"
+                  onClick={onIniciarDividirGemelosSeleccionado}
+                  className={`${btnBase} border-[#fef08a]/75 bg-[#ca8a04] hover:brightness-110 text-[#171209]`}
+                >
+                  <Users className="w-3 h-3" />
+                  <span>3+3</span>
+                </button>
+              )}
+              {puedeDividirGemelosSeleccionado && onIniciarLluviaFlechas && (
+                <button
+                  type="button"
+                  onClick={onIniciarLluviaFlechas}
+                  title="Lluvia de flechas: 2 de daño a todos los enemigos de un carril"
+                  className={`${btnBase} border-[#fdba74]/80 bg-[#ea580c] hover:brightness-110 text-[#fff7ed]`}
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>Lluvia 2</span>
+                </button>
+              )}
+              {puedeUnirGemelosSeleccionado && (
+                <button
+                  type="button"
+                  onClick={onIniciarUnirGemelosSeleccionado}
+                  className={`${btnBase} border-[#86efac]/70 bg-[#15803d] hover:brightness-110 text-white`}
+                >
+                  <Users className="w-3 h-3" />
+                  <span>Unir</span>
+                </button>
+              )}
+              {puedeCubrirSeleccionado && (
+                <button
+                  type="button"
+                  onClick={onIniciarCubrirSeleccionado}
+                  className={`${btnBase} border-[#93c5fd]/70 bg-[#1d4ed8] hover:brightness-110 text-white`}
+                >
+                  <Shield className="w-3 h-3" />
+                  <span>Cubrir</span>
+                </button>
+              )}
+              {selUnidad && (selUnidad.cubriendoUid || selUnidad.prestandoEscudoUid) && (
+                <button
+                  type="button"
+                  onClick={() => onDejarDeCubrir(selUnidad.uid)}
+                  className={`${btnBase} border-[#67e8f9]/70 bg-[#0e7490] hover:brightness-110 text-[#ecfeff]`}
+                >
+                  <Shield className="w-3 h-3" />
+                  <span>{selUnidad.prestandoEscudoUid ? 'Devol.' : 'Soltar'}</span>
+                </button>
+              )}
+              {orinDisponible && puedeUsarMartillo && (
+                <button
+                  type="button"
+                  onClick={onClickMartillo}
+                  className={`${btnBase} border-[#d8b4fe]/70 bg-[#7e22ce] hover:brightness-110 text-white`}
+                  title="Martillo"
+                >
+                  <Hammer className="w-3 h-3" />
+                  <span>Mart.</span>
+                </button>
+              )}
+              {puedeCurarHadaSeleccionado && onIniciarCurarHada && (
+                <button
+                  type="button"
+                  onClick={onIniciarCurarHada}
+                  title="Curar +2 PV a un aliado (1h)"
+                  className={`${btnBase} border-[#6ee7b7]/80 bg-[#059669] hover:bg-[#10b981] text-[#ecfdf5]`}
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>Curar +2</span>
+                </button>
+              )}
+              {resucitadoraDisponible && puedeUsarResucitadora && (
+                <>
+                  <button
+                    type="button"
+                    onClick={onIniciarHadaSoporEnemigo ?? onClickResucitadora}
+                    title="Dormir 1 enemigo por 2 rondas"
+                    className={`${btnBase} border-[#c4b5fd]/80 bg-[#6d28d9] hover:bg-[#7c3aed] text-white`}
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    <span>Dormir</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onIniciarHadaSoporAliado ?? onClickResucitadora}
+                    title="Dormir 1 aliado por 1 ronda y curar +3 PV"
+                    className={`${btnBase} border-[#5eead4]/80 bg-[#0f766e] hover:bg-[#0d9488] text-white`}
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    <span>Arrullar +3</span>
+                  </button>
+                </>
+              )}
+              {puedeSacrificarSeleccionado && (
+                <button
+                  type="button"
+                  onClick={onSacrificarSeleccionado}
+                  className={`${btnBase} border-[#fca5a5]/60 bg-[#7f1d1d] hover:brightness-110 text-[#fecaca]`}
+                  title="Sacrificar por +1h"
+                >
+                  <Flame className="w-3 h-3 text-[#fb923c]" />
+                  <span>+1h</span>
+                </button>
+              )}
+              {selUnidad && selUnidad.turnosDormido === 0 && (
+                <>
+                  <button
+                    type="button"
+                    disabled={humano.horas < REGLAS.costeCambiarCarril}
+                    onClick={() => setMenuCarrilAbierto((v) => !v)}
+                    title={`Cambiar carril (${REGLAS.costeCambiarCarril}h)`}
+                    className={`${btnBase} ${
+                      menuCarrilAbierto
+                        ? 'border-[#38bdf8] bg-[#0ea5e9] text-[#081226]'
+                        : 'border-[#38bdf8]/60 bg-[#122442] hover:bg-[#1a3460] text-[#bae6fd]'
+                    }`}
+                  >
+                    <span>⇄{selUnidad.carril === 0 ? 'I' : selUnidad.carril === 1 ? 'C' : 'D'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={humano.horas < REGLAS.costeCruzarPuente}
+                    onClick={() => onCruzarPuente(selUnidad.uid)}
+                    className={`${btnBase} border-[#7dd3fc]/65 bg-[#0369a1] hover:brightness-110 text-white`}
+                    title={
+                      selUnidad.avanzado
+                        ? `Regresar a tu lado (${REGLAS.costeCruzarPuente}h)`
+                        : `Cruzar el puente (${REGLAS.costeCruzarPuente}h)`
+                    }
+                  >
+                    {selUnidad.avanzado ? 'Volver' : 'Puente'}
+                  </button>
+                </>
               )}
 
-              {/* Cresta superior con gema celestial */}
-              <div className="relative flex items-center justify-center h-3 -mb-1.5 z-20 pointer-events-none" aria-hidden="true">
-                <span className={`w-2.5 h-2.5 rotate-45 border shadow ${gemaCresta}`} />
-              </div>
-
-              {/* Marco forjado principal de la barra lateral */}
-              <div
-                className={`w-[64px] sm:w-[74px] max-h-full overflow-y-auto eq-scroll rounded-2xl border-2 bg-gradient-to-b from-[#161c36]/96 via-[#0d1226]/97 to-[#080b18]/98 px-1.5 pt-2.5 pb-2.5 flex flex-col gap-1.5 ${bordeOrnamental}`}
-              >
-                {/* Bloque de acciones tácticas de la unidad seleccionada */}
-                {tieneAccionesUnidad && (
-                  <div className="flex flex-col gap-1">
-                    {puedeAtacarPueblo && (
+              {modo.tipo === 'HADA' && (
+                <>
+                  {rival.soldados.length > 0 && (
+                    <>
                       <button
                         type="button"
-                        onClick={callbacksRef.current.onClickPuebloRival}
-                        className="w-full flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl border border-[#fca5a5]/70 bg-gradient-to-b from-[#dc2626] to-[#7f1d1d] hover:brightness-110 text-white text-[9.5px] font-extrabold leading-tight cursor-pointer shadow"
+                        onClick={() => onCambiarModoHada?.('uno')}
+                        className={`${btnBase} ${
+                          modo.modoAtaque === 'uno'
+                            ? 'border-[#fde047] bg-[#f59e0b] text-[#1c1003]'
+                            : 'border-[#fbbf24]/50 bg-[#1a223f] text-[#fde68a]'
+                        }`}
                       >
-                        <Castle className="w-3.5 h-3.5" />
-                        <span>Castillo</span>
-                        <span className="text-[9px] text-[#fef08a] tabular-nums">-{danioAlPueblo}</span>
+                        2 a 1
                       </button>
-                    )}
-                    {puedeInvocarHadaSeleccionado && onInvocarHadaCampeon && (
-                      <button
-                        type="button"
-                        onClick={onInvocarHadaCampeon}
-                        title="Habilidad del Campeón (1h): invoca un Hada directamente al campo"
-                        className="w-full flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl border border-[#fde68a]/80 bg-gradient-to-b from-[#d97706] to-[#78350f] hover:brightness-110 text-[#fffbeb] text-[9.5px] font-extrabold leading-tight cursor-pointer shadow"
-                      >
-                        <Sparkles className="w-3.5 h-3.5" />
-                        <span>Hada</span>
-                        <span className="text-[8.5px] text-[#fef08a] tabular-nums">1h</span>
-                      </button>
-                    )}
-                    {puedeDividirGemelosSeleccionado && (
-                      <button
-                        type="button"
-                        onClick={onIniciarDividirGemelosSeleccionado}
-                        className="w-full flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl border border-[#fef08a]/70 bg-gradient-to-b from-[#f5c451] to-[#b47a12] hover:brightness-110 text-[#171209] text-[9.5px] font-extrabold leading-none cursor-pointer"
-                      >
-                        <Users className="w-3.5 h-3.5" />
-                        <span>3+3</span>
-                      </button>
-                    )}
-                    {puedeUnirGemelosSeleccionado && (
-                      <button
-                        type="button"
-                        onClick={onIniciarUnirGemelosSeleccionado}
-                        className="w-full flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl border border-[#86efac]/65 bg-gradient-to-b from-[#16a34a] to-[#14532d] hover:brightness-110 text-white text-[9.5px] font-extrabold leading-none cursor-pointer"
-                      >
-                        <Users className="w-3.5 h-3.5" />
-                        <span>Unir</span>
-                      </button>
-                    )}
-                    {puedeCubrirSeleccionado && (
-                      <button
-                        type="button"
-                        onClick={onIniciarCubrirSeleccionado}
-                        className="w-full flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl border border-[#93c5fd]/65 bg-gradient-to-b from-[#2563eb] to-[#1e3a8a] hover:brightness-110 text-white text-[9.5px] font-extrabold leading-none cursor-pointer"
-                      >
-                        <Shield className="w-3.5 h-3.5" />
-                        <span>Cubrir</span>
-                      </button>
-                    )}
-                    {selUnidad && (selUnidad.cubriendoUid || selUnidad.prestandoEscudoUid) && (
-                      <button
-                        type="button"
-                        onClick={() => onDejarDeCubrir(selUnidad.uid)}
-                        className="w-full flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl border border-[#67e8f9]/65 bg-gradient-to-b from-[#0e7490] to-[#164e63] hover:brightness-110 text-[#ecfeff] text-[9px] font-extrabold leading-tight cursor-pointer"
-                      >
-                        <Shield className="w-3.5 h-3.5" />
-                        <span>{selUnidad.prestandoEscudoUid ? 'Devol.' : 'Soltar'}</span>
-                      </button>
-                    )}
-                    {orinDisponible && puedeUsarMartillo && (
-                      <button
-                        type="button"
-                        onClick={onClickMartillo}
-                        className="w-full flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl border border-[#d8b4fe]/70 bg-gradient-to-b from-[#9333ea] to-[#4c1d95] hover:brightness-110 text-white text-[9.5px] font-extrabold leading-none cursor-pointer"
-                        title="Martillo"
-                      >
-                        <Hammer className="w-3.5 h-3.5" />
-                        <span>Mart.</span>
-                      </button>
-                    )}
-                    {resucitadoraDisponible && puedeUsarResucitadora && (
-                      <button
-                        type="button"
-                        onClick={onClickResucitadora}
-                        className="w-full flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl border border-[#5eead4]/70 bg-gradient-to-b from-[#0d9488] to-[#115e59] hover:brightness-110 text-white text-[9.5px] font-extrabold leading-none cursor-pointer"
-                      >
-                        <Sparkles className="w-3.5 h-3.5" />
-                        <span>Rev.</span>
-                      </button>
-                    )}
-                    {puedeSacrificarSeleccionado && (
-                      <button
-                        type="button"
-                        onClick={onSacrificarSeleccionado}
-                        className="w-full flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl border border-[#fca5a5]/55 bg-gradient-to-b from-[#991b1b] to-[#450a0a] hover:brightness-110 text-[#fecaca] text-[9.5px] font-extrabold leading-none cursor-pointer"
-                      >
-                        <Flame className="w-3.5 h-3.5 text-[#fb923c]" />
-                        <span>+1h</span>
-                      </button>
-                    )}
-                    {selUnidad && selUnidad.turnosDormido === 0 && (
-                      <>
+                      {rival.soldados.length >= 2 && (
                         <button
                           type="button"
-                          disabled={humano.horas < REGLAS.costeCambiarCarril}
-                          onClick={() => setMenuCarrilAbierto((v) => !v)}
-                          title={`Cambiar carril (${REGLAS.costeCambiarCarril}h)`}
-                          className={`w-full flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl border text-[9.5px] font-extrabold leading-none cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed transition-colors ${
-                            menuCarrilAbierto
-                              ? 'border-[#38bdf8] bg-[#0ea5e9] text-[#081226]'
-                              : 'border-[#38bdf8]/60 bg-gradient-to-b from-[#162a4f] to-[#0b162c] hover:brightness-115 text-[#bae6fd]'
-                          }`}
-                        >
-                          <span>⇄ {selUnidad.carril === 0 ? 'I' : selUnidad.carril === 1 ? 'C' : 'D'}</span>
-                          <span className="text-[8.5px] opacity-80">Carril</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={humano.horas < REGLAS.costeCruzarPuente}
-                          onClick={() => onCruzarPuente(selUnidad.uid)}
-                          className="w-full py-1.5 rounded-xl border border-[#7dd3fc]/65 bg-gradient-to-b from-[#0284c7] to-[#0c4a6e] hover:brightness-110 disabled:opacity-35 text-white text-[9.5px] font-extrabold cursor-pointer disabled:cursor-not-allowed"
-                          title={
-                            selUnidad.avanzado
-                              ? `Regresar a tu lado (${REGLAS.costeCruzarPuente}h)`
-                              : `Cruzar el puente (${REGLAS.costeCruzarPuente}h)`
-                          }
-                        >
-                          {selUnidad.avanzado ? 'Volver' : 'Puente'}
-                        </button>
-                      </>
-                    )}
-                  </div>
-                )}
-
-                {tieneAccionesUnidad && hayModo && (
-                  <div className={`h-px w-full bg-gradient-to-r from-transparent ${separadorOrnamental} to-transparent my-0.5`} aria-hidden="true" />
-                )}
-
-                {/* Selector de modo de Hada o de Guardián cubriendo al entrar */}
-                {modo.tipo === 'HADA' && (
-                  <div className="flex flex-col gap-1">
-                    {rival.soldados.length > 0 && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => onCambiarModoHada?.('uno')}
-                          className={`w-full py-1.5 rounded-xl border text-[9px] font-extrabold cursor-pointer ${
-                            modo.modoAtaque === 'uno'
+                          onClick={() => onCambiarModoHada?.('dos')}
+                          className={`${btnBase} ${
+                            (modo.modoAtaque ?? 'dos') === 'dos'
                               ? 'border-[#fde047] bg-[#f59e0b] text-[#1c1003]'
-                              : 'border-[#fbbf24]/50 bg-[#1a223f] text-[#fde68a] hover:bg-white/15'
+                              : 'border-[#fbbf24]/50 bg-[#1a223f] text-[#fde68a]'
                           }`}
-                          title="Concentrar todo el daño (2) en 1 enemigo"
                         >
-                          2 a 1
+                          1+1
                         </button>
-                        {rival.soldados.length >= 2 && (
-                          <button
-                            type="button"
-                            onClick={() => onCambiarModoHada?.('dos')}
-                            className={`w-full py-1.5 rounded-xl border text-[9px] font-extrabold cursor-pointer ${
-                              (modo.modoAtaque ?? 'dos') === 'dos'
-                                ? 'border-[#fde047] bg-[#f59e0b] text-[#1c1003]'
-                                : 'border-[#fbbf24]/50 bg-[#1a223f] text-[#fde68a] hover:bg-white/15'
-                            }`}
-                            title="Repartir 1 de daño a 2 enemigos"
-                          >
-                            1+1
-                          </button>
-                        )}
-                      </>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => onHadaSinAtacar?.()}
-                      className="w-full py-1.5 rounded-xl border border-[#7dd3fc]/65 bg-[#0c2d4a] hover:bg-[#14446e] text-[9px] font-extrabold text-[#e0f2fe] cursor-pointer"
-                      title="Invocar el Hada sin atacar"
-                    >
-                      Sin atq.
-                    </button>
-                  </div>
-                )}
-
-                {modo.tipo === 'DESPLEGAR' &&
-                  modo.idCarta === 'guardian' &&
-                  humano.soldados.some((s) => !s.cubriendoUid) && (
-                    <button
-                      type="button"
-                      onClick={() => onToggleGuardianEntrarCubriendo?.()}
-                      className={`w-full flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl border text-[8.5px] font-extrabold leading-tight cursor-pointer ${
-                        modo.entrarCubriendo
-                          ? 'border-[#7dd3fc] bg-[#0284c7] text-white'
-                          : 'border-[#38bdf8]/55 bg-[#0e2240] text-[#bae6fd] hover:bg-[#163460]'
-                      }`}
-                      title="Entrar al campo cubriendo directamente a un aliado"
-                    >
-                      <Shield className="w-3.5 h-3.5" />
-                      <span>{modo.entrarCubriendo ? 'Toca aliado' : 'Entrar cubr.'}</span>
-                    </button>
+                      )}
+                    </>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => onHadaSinAtacar?.()}
+                    className={`${btnBase} border-[#7dd3fc]/75 bg-[#0369a1] hover:brightness-110 text-white`}
+                  >
+                    <span>Colocar {nombreCarril(modo.carril ?? 1)}</span>
+                  </button>
+                </>
+              )}
 
-                {/* Control para cancelar acción */}
-                {hayModo && (
-                  <div className="flex flex-col gap-1">
-                    <button
-                      type="button"
-                      onClick={onCancelarModo}
-                      aria-label="Cancelar acción"
-                      className="w-full py-1.5 rounded-xl border border-white/30 bg-[#1a223f] hover:bg-white/15 text-[10px] font-extrabold text-white cursor-pointer"
-                    >
-                      ✕ Salir
-                    </button>
-                  </div>
+              {modo.tipo === 'DESPLEGAR' &&
+                modo.idCarta === 'guardian' &&
+                humano.soldados.some((s) => !s.cubriendoUid) && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleGuardianEntrarCubriendo?.()}
+                    className={`${btnBase} ${
+                      modo.entrarCubriendo
+                        ? 'border-[#7dd3fc] bg-[#0284c7] text-white'
+                        : 'border-[#38bdf8]/55 bg-[#0e2240] text-[#bae6fd]'
+                    }`}
+                  >
+                    <Shield className="w-3 h-3" />
+                    <span>{modo.entrarCubriendo ? 'Toca aliado' : 'Cubrir al entrar'}</span>
+                  </button>
                 )}
-              </div>
 
-              {/* Cresta inferior con gema celestial */}
-              <div className="relative flex items-center justify-center h-3 -mt-1.5 z-20 pointer-events-none" aria-hidden="true">
-                <span className={`w-2.5 h-2.5 rotate-45 border shadow ${gemaCresta}`} />
-              </div>
+              {hayModo && (
+                <button
+                  type="button"
+                  onClick={onCancelarModo}
+                  aria-label="Cancelar acción"
+                  className={`${btnBase} border-white/25 bg-white/10 hover:bg-white/20 text-white`}
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
             </div>
-          </aside>
+          </div>
         );
       })()}
 

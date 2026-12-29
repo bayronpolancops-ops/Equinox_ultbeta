@@ -19,6 +19,7 @@ import {
   agregarBonoSiCabe,
   bonoFaseDeLider,
   cartasSobrantes,
+  esDia,
   estadisticasLiderActual,
   mezclar,
   nombreFase,
@@ -228,6 +229,7 @@ export function resolverEquinoccio(
   // Inicia la Batalla Astral entre Legendarios.
   const { pv } = estadisticasLiderActual(estado);
   estado.subfase = 'BATALLA_CIELO';
+  const vidaAstroMax = REGLAS.vidaAstroBase + estado.fase * REGLAS.vidaAstroPorFase;
   estado.batalla = {
     turno: ganador.indice,
     pvLideres: [pv, pv],
@@ -235,6 +237,10 @@ export function resolverEquinoccio(
     turnosTranscurridos: 0,
     esperandoPpt: false,
     ultimoPpt: null,
+    ultimoEvento: null,
+    vidaAstroMax,
+    golpesAstro: [0, 0],
+    obstaculosRotos: 0,
   };
   for (const j of estado.jugadores) {
     j.bonosUsadosRonda = 0;
@@ -243,6 +249,16 @@ export function resolverEquinoccio(
   }
 
   return ganaHumano ? 'humano' : 'rival';
+}
+
+/** Vida total del Sol o Luna central en la Batalla Astral según la fase. */
+export function vidaAstroBatalla(estado: EstadoPartida): number {
+  return REGLAS.vidaAstroBase + estado.fase * REGLAS.vidaAstroPorFase;
+}
+
+/** Daño del duelo de Piedra, Papel o Tijera en la Batalla Astral (legacy). */
+export function danioPptBatallaCielo(estado: EstadoPartida): number {
+  return Math.max(1, REGLAS.danioPptBatallaCieloBase + estado.fase);
 }
 
 /** Ataque efectivo del líder en la Batalla Astral (no aplica bono de defensa). */
@@ -278,8 +294,15 @@ export function usarCartaEnBatallaCielo(
 
   jugador.mano.splice(idx, 1);
   jugador.bonosUsadosRonda += 1;
+  estado.contadorUid += 1;
   const texto = `${jugador.nombre} juega ${CARTAS[id].nombre} en su líder.`;
   estado.batalla.ultimoGolpe = texto;
+  estado.batalla.ultimoEvento = {
+    uid: estado.contadorUid,
+    tipo: id === 'aumento' ? 'buff_atq' : 'buff_esc',
+    atacante: jugador.indice,
+    texto,
+  };
   registrar(estado, texto);
   return true;
 }
@@ -302,6 +325,7 @@ export function golpearEnCielo(
 
   const defensor = rivalDe(estado, atacante);
   const danioBase = ataqueLiderActual(estado, atacante);
+  estado.contadorUid += 1;
 
   if (objetivo === 'lider') {
     let danio = danioBase;
@@ -311,15 +335,31 @@ export function golpearEnCielo(
       danio -= absorbido;
     }
     batalla.pvLideres[defensor.indice] = Math.max(0, batalla.pvLideres[defensor.indice] - danio);
-    const msg = `${atacante.nombre}: su líder inflige ${danio} de daño al líder rival.`;
+    const msg = `${atacante.lider} desata un golpe astral (${danio} daño a ${defensor.lider}).`;
     batalla.ultimoGolpe = msg;
+    batalla.ultimoEvento = {
+      uid: estado.contadorUid,
+      tipo: 'golpe',
+      atacante: atacante.indice,
+      objetivo: defensor.indice,
+      danio,
+      texto: msg,
+    };
     registrar(estado, msg);
   } else {
     const def = defensor.defensas.find((d) => d.uid === objetivo && d.pv > 0);
     if (!def) return false;
     def.pv = Math.max(0, def.pv - danioBase);
-    const msg = `${atacante.nombre}: su líder golpea ${CARTAS[def.id].nombre} (${danioBase}).`;
+    const msg = `${atacante.lider} golpea ${CARTAS[def.id].nombre} (${danioBase} daño).`;
     batalla.ultimoGolpe = msg;
+    batalla.ultimoEvento = {
+      uid: estado.contadorUid,
+      tipo: 'defensa',
+      atacante: atacante.indice,
+      objetivo: defensor.indice,
+      danio: danioBase,
+      texto: msg,
+    };
     registrar(estado, msg);
   }
 
@@ -344,16 +384,20 @@ export function golpearEnCielo(
   defensor.bonosUsadosRonda = 0;
   batalla.turnosTranscurridos += 1;
 
-  // Cada 2 turnos en la Batalla Astral se disputa un Piedra, Papel o Tijera (+2 PV al ganador).
+  // Cada 2 turnos en la Batalla Astral se disputa un Piedra, Papel o Tijera (daño gradual al perdedor).
   if (batalla.turnosTranscurridos % 2 === 0) {
+    const danioPpt = danioPptBatallaCielo(estado);
     batalla.esperandoPpt = true;
     batalla.ultimoPpt = null;
-    registrar(estado, '¡Duelo de Piedra, Papel o Tijera en la Batalla Astral! (+2 PV al ganador).');
+    registrar(
+      estado,
+      `¡Duelo de Piedra, Papel o Tijera en la Batalla Astral! (${danioPpt} de daño al perdedor).`
+    );
   }
   return true;
 }
 
-/** Resuelve el Piedra, Papel o Tijera cada 2 turnos en la Batalla Astral (+2 PV al ganador). */
+/** Resuelve el Piedra, Papel o Tijera cada 2 turnos en la Batalla Astral (1 daño en la 1.ª batalla, luego gradual). */
 export function resolverPptBatallaCielo(
   estado: EstadoPartida,
   signoHumano: SignoPpt
@@ -363,25 +407,102 @@ export function resolverPptBatallaCielo(
     return null;
   }
 
+  estado.contadorUid += 1;
   const signoRival = mezclar(SIGNOS_PPT)[0];
   if (signoHumano === signoRival) {
     const msg = `Empate (${signoHumano} contra ${signoRival}). ¡Elige de nuevo!`;
     batalla.ultimoPpt = msg;
+    batalla.ultimoEvento = {
+      uid: estado.contadorUid,
+      tipo: 'ppt_empate',
+      atacante: 0,
+      signoHumano,
+      signoRival,
+      texto: msg,
+    };
     registrar(estado, `Batalla Astral PPT: ${msg}`);
     return 'empate';
   }
 
   const ganaHumano = PPT_VENCE_A[signoHumano] === signoRival;
-  const idxGanador: 0 | 1 = ganaHumano ? 0 : 1;
-  batalla.pvLideres[idxGanador] += REGLAS.curaPptBatallaCielo;
+  const ganador = ganaHumano ? estado.jugadores[0] : estado.jugadores[1];
+  const perdedor = ganaHumano ? estado.jugadores[1] : estado.jugadores[0];
+  let danio = danioPptBatallaCielo(estado);
+  if (perdedor.escudoLider > 0) {
+    const absorbido = Math.min(danio, perdedor.escudoLider);
+    perdedor.escudoLider -= absorbido;
+    danio -= absorbido;
+  }
+  batalla.pvLideres[perdedor.indice] = Math.max(0, batalla.pvLideres[perdedor.indice] - danio);
   batalla.esperandoPpt = false;
-  const msg = `${signoHumano} vs ${signoRival} · ¡${
-    ganaHumano ? estado.jugadores[0].lider : estado.jugadores[1].lider
-  } gana +${REGLAS.curaPptBatallaCielo} PV!`;
+  const msg = `${signoHumano} vs ${signoRival} · ¡${ganador.lider} impacta con ${danio} de daño a ${perdedor.lider}!`;
   batalla.ultimoPpt = msg;
   batalla.ultimoGolpe = msg;
+  batalla.ultimoEvento = {
+    uid: estado.contadorUid,
+    tipo: 'ppt_gana',
+    atacante: ganador.indice,
+    objetivo: perdedor.indice,
+    danio,
+    signoHumano,
+    signoRival,
+    texto: msg,
+  };
   registrar(estado, `Batalla Astral PPT: ${msg}`);
+
+  // Si el daño del duelo derriba al líder, se aplica el golpe directo al castillo y avanza la fase.
+  if (batalla.pvLideres[perdedor.indice] <= 0) {
+    const golpeDirecto = Math.min(
+      REGLAS.maxDanioTerritorioLider,
+      estadisticasLiderActual(estado).ataque + bonoFaseDeLider(estado, ganador)
+    );
+    perdedor.pv = Math.max(0, perdedor.pv - golpeDirecto);
+    registrar(
+      estado,
+      `Cae el líder de ${perdedor.nombre} en el duelo astral: ${ganador.nombre} inflige ${golpeDirecto} de daño al castillo.`
+    );
+    terminarBatallaYAvanzarFase(estado);
+  }
+
   return ganaHumano ? 'humano' : 'rival';
+}
+
+/** Resuelve la Batalla Astral en tiempo real: gana quien más veces golpeó al Sol/Luna (no el último golpe). */
+export function finalizarBatallaAstralRealTime(
+  estado: EstadoPartida,
+  resultado: {
+    golpesHumano: number;
+    golpesRival: number;
+    ultimoGolpeador: 0 | 1;
+    obstaculosRotos: number;
+    vidaAstroMax: number;
+  }
+): { ganador: 0 | 1; danioCastillo: number; astro: 'Sol' | 'Luna' } | null {
+  if (estado.subfase !== 'BATALLA_CIELO' || !estado.batalla) return null;
+  const astro: 'Sol' | 'Luna' = esDia(estado) ? 'Sol' : 'Luna';
+  const empate = resultado.golpesHumano === resultado.golpesRival;
+  const indiceGanador: 0 | 1 = empate
+    ? estado.batalla.turno
+    : resultado.golpesHumano > resultado.golpesRival
+      ? 0
+      : 1;
+  const ganador = estado.jugadores[indiceGanador];
+  const perdedor = estado.jugadores[indiceGanador === 0 ? 1 : 0];
+  const golpeDirecto = Math.min(
+    REGLAS.maxDanioTerritorioLider,
+    estadisticasLiderActual(estado).ataque + bonoFaseDeLider(estado, ganador)
+  );
+  perdedor.pv = Math.max(0, perdedor.pv - golpeDirecto);
+
+  const motivo = empate
+    ? `Empate en impactos (${resultado.golpesHumano}-${resultado.golpesRival}); desempata ventaja de Equinoccio.`
+    : `${estado.jugadores[0].lider} ${resultado.golpesHumano} impactos vs ${estado.jugadores[1].lider} ${resultado.golpesRival} impactos.`;
+  registrar(
+    estado,
+    `¡El ${astro} explotó! ${motivo} Gana ${ganador.lider} e inflige ${golpeDirecto} de daño al castillo de ${perdedor.nombre}.`
+  );
+  terminarBatallaYAvanzarFase(estado);
+  return { ganador: indiceGanador, danioCastillo: golpeDirecto, astro };
 }
 
 /** Cierra la batalla en el cielo y evalúa fin de partida o cambio de fase. */

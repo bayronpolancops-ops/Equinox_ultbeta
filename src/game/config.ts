@@ -25,7 +25,9 @@ export const REGLAS = {
   horasPorSacrificio: 1,
 
   /** Límites del tablero y de la mano. */
-  maxSoldados: 5,
+  maxSoldados: 15,
+  maxTerrestresPorCarril: 3,
+  maxVoladoresPorCarril: 2,
   maxDefensas: 3,
   manoInicial: 5,
   manoMaxima: 10,
@@ -53,11 +55,19 @@ export const REGLAS = {
   escudoPrestadoGuardian: 3,
   ataqueArquerosGemelos: 6,
   danioArquerosGemelosDividido: 3,
+  danioLluviaFlechas: 2,
   danioArieteOperativa: 3,
   danioHadaCampo: 2,
   danioHadaDividido: 1,
+  curaHadaCampo: 2,
+  curaResucitadoraSueno: 3,
+  turnosDormidoResucitadoraAliado: 1,
+  turnosDormidoResucitadoraEnemigo: 2,
   tamanoMazo: 30,
-  curaPptBatallaCielo: 2,
+  danioPptBatallaCieloBase: 1,
+  /** Puntos de resistencia del Sol o la Luna en la Batalla Astral en tiempo real. */
+  vidaAstroBase: 12,
+  vidaAstroPorFase: 2,
   escudoTrascender: 4,
   curaCancerPasivo: 1,
   bonoAriesPrimerAtaque: 1,
@@ -66,7 +76,7 @@ export const REGLAS = {
   curaCancerSolar: 4,
   danioAriesLunar: 2,
   turnosDormidoMartillo: 2,
-  turnosDormidoResucitadora: 2,
+  turnosDormidoResucitadora: 1,
   turnosDormidoLeoLunar: 1,
 
   /** Daño máximo al castillo enemigo cuando cae un líder en el cielo. */

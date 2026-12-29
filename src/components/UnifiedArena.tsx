@@ -25,6 +25,7 @@ import {
   esDia,
   joyasRecuperables,
   nombreCarta,
+  nombreCarril,
   objetivosDeHabilidadJoya,
   obtenerOrinDisponible,
   obtenerProtectorDe,
@@ -69,6 +70,8 @@ interface UnifiedArenaProps {
   onIniciarCubrirSeleccionado?: () => void;
   onIniciarUnirGemelosSeleccionado?: () => void;
   onIniciarDividirGemelosSeleccionado?: () => void;
+  onIniciarLluviaFlechas?: () => void;
+  onLluviaFlechasEnCarril?: (carril: Carril) => void;
   onInvocarHadaCampeon?: () => void;
   onCambiarModoHada?: (modoAtaque: 'uno' | 'dos') => void;
   onHadaSinAtacar?: () => void;
@@ -228,6 +231,8 @@ export const UnifiedArena: React.FC<UnifiedArenaProps> = ({
   onIniciarCubrirSeleccionado,
   onIniciarUnirGemelosSeleccionado,
   onIniciarDividirGemelosSeleccionado,
+  onIniciarLluviaFlechas,
+  onLluviaFlechasEnCarril,
   onInvocarHadaCampeon,
   onCambiarModoHada,
   onHadaSinAtacar,
@@ -762,12 +767,7 @@ export const UnifiedArena: React.FC<UnifiedArenaProps> = ({
             {esResuPropia && (
               <button
                 type="button"
-                disabled={
-                  estado.activo !== 0 ||
-                  humano.horas < REGLAS.costeHabilidad ||
-                  soldadosEnDescarte(humano).length === 0 ||
-                  humano.soldados.length >= REGLAS.maxSoldados
-                }
+                disabled={!puedeUsarResucitadora}
                 onClick={() => {
                   onCerrarInspeccionUnidad();
                   onClickResucitadoraUnidad(esResuPropia.uid);
@@ -775,7 +775,7 @@ export const UnifiedArena: React.FC<UnifiedArenaProps> = ({
                 className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#165249] hover:bg-[#1e6e62] text-[#dbfff4] border border-[#84f0d0]/60 text-[10.5px] font-semibold disabled:opacity-45 cursor-pointer"
               >
                 <Sparkles className="w-3 h-3" />
-                Revivir (1h)
+                Dormir / +3 (1h)
               </button>
             )}
             {puedeSacrificar && (
@@ -1764,6 +1764,31 @@ export const UnifiedArena: React.FC<UnifiedArenaProps> = ({
             </button>
           )}
 
+          {puedeDividirGemelosSeleccionado && onIniciarLluviaFlechas && (
+            <button
+              type="button"
+              onClick={onIniciarLluviaFlechas}
+              title="Lluvia de flechas: 2 de daño a todas las unidades y defensas rivales en la fila elegida"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#fde047]/80 bg-[#713f12]/90 hover:bg-[#854d0e] text-[#fef9c3] text-[10.5px] font-semibold cursor-pointer"
+            >
+              <Swords className="w-3 h-3" />
+              Lluvia 2
+            </button>
+          )}
+
+          {modo.tipo === 'LLUVIA_FLECHAS' &&
+            onLluviaFlechasEnCarril &&
+            ([0, 1, 2] as Carril[]).map((carril) => (
+              <button
+                key={`lluvia-${carril}`}
+                type="button"
+                onClick={() => onLluviaFlechasEnCarril(carril)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#fde047]/85 bg-[#854d0e]/95 hover:bg-[#a16207] text-[#fef9c3] text-[10.5px] font-bold cursor-pointer"
+              >
+                {nombreCarril(carril)}
+              </button>
+            ))}
+
           {puedeCubrirSeleccionado && onIniciarCubrirSeleccionado && (
             <button
               type="button"
@@ -1823,7 +1848,7 @@ export const UnifiedArena: React.FC<UnifiedArenaProps> = ({
                 onClick={() => onHadaSinAtacar?.()}
                 className="px-2 py-1 rounded-md border border-[#7dd3fc]/70 bg-[#0c3559] text-[#e0f2fe] text-[10px] font-bold cursor-pointer"
               >
-                Sin atq.
+                Colocar {nombreCarril(modo.carril ?? 1)}
               </button>
             </>
           )}

@@ -10,15 +10,71 @@ import {
   sinDefensasOperativas,
 } from './state';
 
-/** Indica si una carta ataca a distancia (puede disparar a través de cualquier carril). */
+/** Indica si una carta ataca a distancia (puede disparar a través de cualquier carril y dañar voladoras). */
 export function esUnidadADistancia(id: IdCarta): boolean {
   return (
     id === 'lancero' ||
     id === 'helia' ||
     id === 'brisol' ||
     id === 'nyra' ||
-    id === 'lunet'
+    id === 'lunet' ||
+    id === 'resucitadora'
   );
+}
+
+/** Indica si una carta es una unidad voladora (ocupa carril aéreo; solo unidades a distancia pueden dañarla). */
+export function esVoladora(id: IdCarta): boolean {
+  return (
+    id === 'helia' ||
+    id === 'brisol' ||
+    id === 'nyra' ||
+    id === 'lunet' ||
+    id === 'resucitadora'
+  );
+}
+
+/** Cuenta cuántos soldados terrestres o voladores ocupa un jugador en un carril específico. */
+export function contarEnCarrilPorTipo(
+  jugador: EstadoJugador,
+  carril: Carril,
+  voladora: boolean
+): number {
+  let n = 0;
+  for (const s of jugador.soldados) {
+    if (s.carril === carril && esVoladora(s.id) === voladora) n += 1;
+  }
+  return n;
+}
+
+/** Indica si queda cupo en un carril para el tipo (terrestre max 3 / aérea max 2, no excluyentes). */
+export function cupoLibreEnCarril(
+  jugador: EstadoJugador,
+  idCarta: IdCarta,
+  carril: Carril
+): boolean {
+  const vol = esVoladora(idCarta);
+  const max = vol ? REGLAS.maxVoladoresPorCarril : REGLAS.maxTerrestresPorCarril;
+  return contarEnCarrilPorTipo(jugador, carril, vol) < max;
+}
+
+/** Devuelve el primer carril con cupo libre para una carta (priorizando centro), o null si los 3 están llenos. */
+export function carrilConCupo(
+  jugador: EstadoJugador,
+  idCarta: IdCarta
+): Carril | null {
+  const vol = esVoladora(idCarta);
+  const max = vol ? REGLAS.maxVoladoresPorCarril : REGLAS.maxTerrestresPorCarril;
+  const orden: Carril[] = [1, 0, 2];
+  let mejor: Carril | null = null;
+  let min = Infinity;
+  for (const c of orden) {
+    const count = contarEnCarrilPorTipo(jugador, c, vol);
+    if (count < max && count < min) {
+      min = count;
+      mejor = c;
+    }
+  }
+  return mejor;
 }
 
 /** Devuelve la defensa operativa situada en un carril específico, si existe. */
@@ -64,6 +120,9 @@ export function puedeAtacarObjetivoPorCarril(
     defensorJugador.defensas.find((d) => d.uid === uidObjetivo && d.pv > 0);
   if (!obj) return false;
 
+  // Las unidades voladoras solo pueden ser atacadas por unidades a distancia (arqueros u otras hadas)
+  if (esVoladora(obj.id) && !distancia) return false;
+
   if (distancia) return true;
   if (obj.carril === atacante.carril) return true;
   if (atacante.avanzado && Math.abs(obj.carril - atacante.carril) === 1) return true;
@@ -80,6 +139,7 @@ export function cambiarCarrilUnidad(
   if (estado.subfase !== 'JUGANDO' || jugador.horas < REGLAS.costeCambiarCarril) return false;
   const sol = jugador.soldados.find((s) => s.uid === uid);
   if (!sol || sol.carril === nuevoCarril || sol.turnosDormido > 0) return false;
+  if (!cupoLibreEnCarril(jugador, sol.id, nuevoCarril)) return false;
 
   jugador.horas -= REGLAS.costeCambiarCarril;
   // Si el soldado se mueve de carril, cualquier cobertura o escudo prestado regresa automáticamente
@@ -218,6 +278,13 @@ export function tipoCoberturaPermitida(
   if (cubierta.cubriendoUid === protector.uid || cubierta.prestandoEscudoUid === protector.uid) {
     return null;
   }
+  // Las unidades voladoras NO pueden ser cubiertas totalmente, pero sí recibir el escudo prestado del Guardián.
+  if (esVoladora(cubierta.id)) {
+    if (protector.carril === cubierta.carril || Math.abs(protector.carril - cubierta.carril) === 1) {
+      return 'prestado';
+    }
+    return null;
+  }
   if (protector.carril === cubierta.carril) return 'total';
   if (Math.abs(protector.carril - cubierta.carril) === 1) return 'prestado';
   return null;
@@ -353,9 +420,10 @@ export function cubrirUnidadAliada(
   cubierta.animacion = 'buff';
   emitirCambio(estado, cubierta, `Escudo +${REGLAS.escudoPrestadoGuardian}`, 'escudo');
   emitirCambio(estado, protector, 'Sin escudo', 'cubre');
+  const mismoCarril = protector.carril === cubierta.carril;
   registrar(
     estado,
-    `${jugador.nombre}: Guardián presta su escudo al carril adyacente (${nombreCarta(cubierta.id, nat)} recibe ${REGLAS.escudoPrestadoGuardian} de protección; Guardián puede atacar sin escudo).`
+    `${jugador.nombre}: Guardián presta su escudo ${mismoCarril ? 'a la voladora de su carril' : 'al carril adyacente'} (${nombreCarta(cubierta.id, nat)} recibe ${REGLAS.escudoPrestadoGuardian} de protección; Guardián puede atacar sin escudo).`
   );
   return true;
 }
@@ -455,7 +523,59 @@ export function unirArquerosGemelos(
   emitirCambio(estado, destino, '¡Gemelos 6 ATQ!', 'atq');
   registrar(
     estado,
-    `${jugador.nombre}: ¡dos Arqueros se unen y forman Arqueros gemelos (${pvCombinado} PV, 6 de daño)!`
+    `${jugador.nombre}: ¡dos Arqueros se unen permanentemente y forman Arqueros gemelos (${pvCombinado} PV, 6 de daño)!`
+  );
+  return true;
+}
+
+/** Indica si un Arquero en la mano puede fusionarse directamente sobre un Arquero aliado ya en el campo. */
+export function puedeFusionarArqueroDesdeMano(
+  estado: EstadoPartida,
+  jugador: EstadoJugador,
+  indiceMano: number,
+  uidDestino: string
+): boolean {
+  if (estado.subfase !== 'JUGANDO') return false;
+  if (jugador.mano[indiceMano] !== 'lancero') return false;
+  if (jugador.horas < CARTAS.lancero.coste) return false;
+  const destino = jugador.soldados.find((s) => s.uid === uidDestino);
+  if (!destino || destino.id !== 'lancero' || destino.arquerosGemelos) return false;
+  return true;
+}
+
+/** Fusiona directamente un Arquero desde la mano con un Arquero del campo (permanente, no pueden desunirse). */
+export function fusionarArqueroDesdeMano(
+  estado: EstadoPartida,
+  jugador: EstadoJugador,
+  indiceMano: number,
+  uidDestino: string
+): boolean {
+  if (!puedeFusionarArqueroDesdeMano(estado, jugador, indiceMano, uidDestino)) return false;
+  const destino = jugador.soldados.find((s) => s.uid === uidDestino);
+  if (!destino) return false;
+
+  jugador.mano.splice(indiceMano, 1);
+  jugador.horas -= CARTAS.lancero.coste;
+  const pvExtra = CARTAS.lancero.pv ?? 3;
+  const pvCombinado = Math.min(6, destino.pv + pvExtra);
+  destino.arquerosGemelos = true;
+  destino.pvMaxBase = 6;
+  destino.pv = pvCombinado;
+  destino.animacion = 'buff';
+
+  emitirCambio(estado, destino, '¡Gemelos 6 ATQ!', 'atq');
+  emitirVisual(estado, {
+    tipo: 'interaccion',
+    titulo: '¡Arqueros Gemelos!',
+    etiquetaValor: 'Fusión permanente',
+    cartaOrigen: 'lancero',
+    cartaDestino: 'lancero',
+    esPositivo: true,
+    esRival: jugador.indice === 1,
+  });
+  registrar(
+    estado,
+    `${jugador.nombre}: fusiona un Arquero de su mano con el campo para formar Arqueros gemelos permanentes (${pvCombinado} PV, 6 de daño).`
   );
   return true;
 }
@@ -641,12 +761,7 @@ export function ejecutarAtaque(
       esRival: atacanteJugador.indice === 1,
       danio,
       esMuerte: defensorJugador.pv <= 0,
-      esProyectil:
-        soldado.id === 'lancero' ||
-        soldado.id === 'helia' ||
-        soldado.id === 'brisol' ||
-        soldado.id === 'nyra' ||
-        soldado.id === 'lunet',
+      esProyectil: esUnidadADistancia(soldado.id),
     };
     emitirVisual(estado, {
       tipo: 'interaccion',
@@ -715,12 +830,7 @@ export function ejecutarAtaque(
     esRival: atacanteJugador.indice === 1,
     danio,
     esMuerte: objetivo.pv <= 0,
-    esProyectil:
-      soldado.id === 'lancero' ||
-      soldado.id === 'helia' ||
-      soldado.id === 'brisol' ||
-      soldado.id === 'nyra' ||
-      soldado.id === 'lunet',
+    esProyectil: esUnidadADistancia(soldado.id),
   };
   emitirVisual(estado, {
     tipo: 'interaccion',
@@ -833,6 +943,83 @@ export function ejecutarAtaqueDivididoGemelos(
       atacanteJugador.indice === 0 ? '¡Has ganado la partida!' : 'El rival ha ganado la partida.'
     );
   }
+  return true;
+}
+
+/**
+ * Habilidad de Arqueros gemelos: "Lluvia de flechas".
+ * Inflige 2 de daño a TODOS los enemigos (soldados terrestres, voladores y defensas operativas)
+ * del carril elegido.
+ */
+export function ejecutarLluviaFlechasGemelos(
+  estado: EstadoPartida,
+  atacanteJugador: EstadoJugador,
+  uidAtacante: string,
+  carrilObjetivo: Carril
+): boolean {
+  const soldado = atacanteJugador.soldados.find((s) => s.uid === uidAtacante);
+  if (!soldado || !soldado.arquerosGemelos || !puedeAtacar(estado, atacanteJugador, soldado)) {
+    return false;
+  }
+  const defensorJugador = rivalDe(estado, atacanteJugador);
+  const objetivosRaw: UnidadEnMesa[] = [
+    ...defensorJugador.soldados.filter((s) => s.carril === carrilObjetivo),
+    ...defensorJugador.defensas.filter((d) => d.pv > 0 && d.carril === carrilObjetivo),
+  ];
+  if (objetivosRaw.length === 0) return false;
+
+  // Resolver coberturas totales únicas sin mutar antes de tiempo
+  const objetivosFinales: UnidadEnMesa[] = [];
+  const vistos = new Set<string>();
+  for (const orig of objetivosRaw) {
+    const prot = defensorJugador.soldados.some((s) => s.uid === orig.uid)
+      ? obtenerProtectorDe(defensorJugador, orig.uid)
+      : null;
+    const real = prot ?? orig;
+    if (!vistos.has(real.uid)) {
+      vistos.add(real.uid);
+      objetivosFinales.push(real);
+    }
+  }
+
+  atacanteJugador.horas -= REGLAS.costeAtacar;
+  soldado.atacoEstaRonda = true;
+  soldado.bonusAtaque = 0;
+  soldado.animacion = 'ataca';
+
+  const danioBase = REGLAS.danioLluviaFlechas;
+  let huboMuerte = false;
+  const uidsGolpeados: string[] = [];
+
+  for (const obj of objetivosFinales) {
+    const danio = obj.inmune ? 0 : danioBase;
+    herirUnidad(estado, defensorJugador, obj, danio);
+    if (obj.pv <= 0) huboMuerte = true;
+    uidsGolpeados.push(obj.uid);
+  }
+
+  estado.contadorUid += 1;
+  estado.ataqueDirecto = {
+    uid: estado.contadorUid,
+    atacanteId: soldado.id,
+    atacanteUid: soldado.uid,
+    defensorIndice: defensorJugador.indice,
+    objetivoUid: uidsGolpeados[0] ?? null,
+    objetivoSecundarioUid: uidsGolpeados[1] ?? null,
+    objetivosExtraUids: uidsGolpeados.slice(2),
+    lluviaCarril: carrilObjetivo,
+    esRival: atacanteJugador.indice === 1,
+    danio: danioBase,
+    danioSecundario: uidsGolpeados[1] ? danioBase : undefined,
+    esMuerte: huboMuerte,
+    esGemelosDividido: true,
+    esProyectil: true,
+  };
+
+  registrar(
+    estado,
+    `${atacanteJugador.nombre}: ¡Lluvia de flechas en ${nombreCarril(carrilObjetivo)}! (${danioBase} de daño a ${uidsGolpeados.length} objetivo${uidsGolpeados.length === 1 ? '' : 's'}).`
+  );
   return true;
 }
 

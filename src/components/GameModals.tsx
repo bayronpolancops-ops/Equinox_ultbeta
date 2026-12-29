@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Check, FastForward, Sun, Moon, Star, Sparkles } from 'lucide-react';
 import {
   CARTAS,
@@ -9,15 +9,11 @@ import {
   NombreTalisman,
   REGLAS,
   SIGNOS_EQUINOCCIO,
-  SIGNOS_PPT,
   SignoEquinoccio,
   SignoPpt,
   TALISMANES,
-  ataqueLiderActual,
-  bonoFaseDeLider,
   cartasSobrantes,
   esDia,
-  estadisticasLiderActual,
   nombreCarta,
   soldadosEnDescarte,
   talismanesDisponibles,
@@ -25,11 +21,7 @@ import {
 import { CardView } from './CardView';
 import { TalismanCrest } from './TalismanCrest';
 import { GemSvg } from './TalismanJewelsHud';
-
-const RETRATO_LIDER_MODAL: Record<string, string> = {
-  Kopos: '/src/assets/images/kopos_solar_leader_1798400815054.jpg',
-  Neevas: '/src/assets/images/neevas_lunar_leader_1798400813852.jpg',
-};
+import { AstralTennisBattle, ResultadoBatallaAstral } from './AstralTennisBattle';
 
 const ALTAR_BACKDROP = '/src/assets/images/equinox_altar_backdrop_1798474009435.jpg';
 
@@ -77,6 +69,9 @@ interface GameModalsProps {
   onResolverPptCielo: (signo: SignoPpt) => void;
   onCartaCielo: (id: IdCarta) => void;
   onGolpeCielo: (objetivo: 'lider' | string) => void;
+  onFinalizarBatallaAstral?: (resultado: ResultadoBatallaAstral) => void;
+  sonidoActivo?: boolean;
+  reducirAnimaciones?: boolean;
   onToggleResucitar: (id: IdCarta) => void;
   onConfirmarResucitar: () => void;
   onCancelarResucitar: () => void;
@@ -93,9 +88,10 @@ export const GameModals: React.FC<GameModalsProps> = ({
   onDescartar,
   onElegirTalisman,
   onResolverEquinoccio,
-  onResolverPptCielo,
   onCartaCielo,
-  onGolpeCielo,
+  onFinalizarBatallaAstral,
+  sonidoActivo = true,
+  reducirAnimaciones = false,
   onToggleResucitar,
   onConfirmarResucitar,
   onCancelarResucitar,
@@ -105,37 +101,79 @@ export const GameModals: React.FC<GameModalsProps> = ({
   const humano = estado.jugadores[0];
   const rival = estado.jugadores[1];
   const [cartaExtraElegida, setCartaExtraElegida] = useState<IdCarta | null>(null);
-  const [reveladas, setReveladas] = useState(0);
+  const [volteadas, setVolteadas] = useState<number[]>([]);
+  const flipTimersRef = useRef<number[]>([]);
 
   useEffect(() => {
     if (estado.subfase !== 'ELECCION_INICIAL') {
       setCartaExtraElegida(null);
-      setReveladas(0);
+      setVolteadas([]);
+      flipTimersRef.current.forEach((t) => window.clearTimeout(t));
+      flipTimersRef.current = [];
     }
   }, [estado.subfase]);
 
   useEffect(() => {
-    if (estado.subfase !== 'ELECCION_INICIAL' || !mostrarRepartoAnimado) return;
-    setReveladas(0);
-    const total = humano.mano.length;
-    const timers: number[] = [];
-    for (let i = 1; i <= total; i++) {
-      timers.push(window.setTimeout(() => setReveladas(i), 520 + i * 540));
+    return () => {
+      flipTimersRef.current.forEach((t) => window.clearTimeout(t));
+      flipTimersRef.current = [];
+    };
+  }, []);
+
+  useEffect(() => {
+    if (estado.subfase === 'ELECCION_INICIAL' && mostrarRepartoAnimado) {
+      setVolteadas([]);
     }
-    return () => timers.forEach((t) => window.clearTimeout(t));
-  }, [estado.subfase, mostrarRepartoAnimado, humano.mano.length]);
+  }, [estado.subfase, mostrarRepartoAnimado]);
 
   if (estado.subfase === 'ELECCION_INICIAL' && mostrarRepartoAnimado) {
     const nat = NATURALEZA_LIDER[humano.lider];
     const esSolar = nat === 'Día';
-    const repartoCompleto = reveladas >= humano.mano.length;
+    const total = humano.mano.length;
+    const cantidadAbanico = Math.min(12, Math.max(total + 4, humano.mazo.length > 8 ? 11 : total + 2));
+    // mapa: posición del abanico -> índice real de carta revelada en humano.mano
+    const pickOrden = volteadas;
+    const repartoCompleto = pickOrden.length >= total;
+
+    const elegirCartaAbanico = (slotIdx: number) => {
+      setVolteadas((prev) => {
+        if (prev.includes(slotIdx) || prev.length >= total) return prev;
+        return [...prev, slotIdx];
+      });
+    };
+
+    const elegirAlAzarRestantes = () => {
+      flipTimersRef.current.forEach((t) => window.clearTimeout(t));
+      flipTimersRef.current = [];
+      const faltan = total - pickOrden.length;
+      if (faltan <= 0) return;
+      const libres: number[] = [];
+      for (let i = 0; i < cantidadAbanico; i++) {
+        if (!pickOrden.includes(i)) libres.push(i);
+      }
+      // Mezcla rápida para sensación de azar real
+      for (let i = libres.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [libres[i], libres[j]] = [libres[j], libres[i]];
+      }
+      libres.slice(0, faltan).forEach((slotIdx, step) => {
+        const timer = window.setTimeout(() => {
+          setVolteadas((prev) =>
+            prev.includes(slotIdx) || prev.length >= total ? prev : [...prev, slotIdx]
+          );
+        }, step * 210);
+        flipTimersRef.current.push(timer);
+      });
+    };
+
+    const centro = (cantidadAbanico - 1) / 2;
 
     return (
       <div
-        className="fixed inset-0 z-40 flex items-center justify-center p-4 eq-anim-fade"
+        className="fixed inset-0 z-40 flex items-center justify-center overflow-hidden p-2 sm:p-3 eq-anim-fade"
         role="dialog"
         aria-modal="true"
-        aria-label="Reparto aleatorio de cartas iniciales"
+        aria-label="Baraja abierta volteada para robar tu mano inicial"
       >
         <img
           src={ALTAR_BACKDROP}
@@ -150,101 +188,166 @@ export const GameModals: React.FC<GameModalsProps> = ({
           aria-hidden="true"
         />
         <div
-          className={`relative z-10 w-full max-w-[820px] max-h-[92dvh] overflow-y-auto eq-scroll rounded-2xl border-2 p-5 sm:p-7 text-center shadow-[0_14px_40px_rgba(0,0,0,0.72)] ${
+          className={`relative z-10 w-full max-w-[960px] h-[calc(100dvh-16px)] max-h-[590px] flex flex-col justify-between overflow-hidden rounded-2xl border-2 px-3 py-3 sm:px-5 sm:py-4 text-center shadow-[0_14px_40px_rgba(0,0,0,0.72)] ${
             esSolar
               ? 'border-[#f5c763]/70 bg-[#18110b]/94 text-[#fff6df]'
               : 'border-[#8ec2ff]/70 bg-[#0b1328]/94 text-[#eef5ff]'
           }`}
         >
-          <p className="text-[11px] font-semibold tracking-[0.16em] uppercase opacity-80 inline-flex items-center gap-1.5">
-            <Sparkles className="w-3.5 h-3.5" />
-            Destino del Altar · {humano.lider}
-          </p>
-          <h2
-            className="mt-1 font-display text-2xl sm:text-3xl font-bold tracking-wide"
-            style={{ textWrap: 'balance' }}
-          >
-            {repartoCompleto ? '¡Tu mano inicial está lista!' : 'El azar escoge tus cartas...'}
-          </h2>
-          <p className="mt-1.5 text-[12.5px] opacity-80">
-            {repartoCompleto
-              ? 'A continuación podrás escoger 1 carta extra de tu mazo.'
-              : 'Barajando el mazo y repartiendo tu mano inicial al azar.'}
-          </p>
+          <div className="shrink-0">
+            <p className="text-[10.5px] font-semibold tracking-[0.16em] uppercase opacity-80 inline-flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5" />
+              Baraja del Destino · {humano.lider}
+            </p>
+            <h2
+              className="mt-0.5 font-display text-xl sm:text-3xl font-bold tracking-wide leading-tight"
+              style={{ textWrap: 'balance' }}
+            >
+              {repartoCompleto
+                ? '¡Tu mano inicial está lista!'
+                : `Saca ${total - pickOrden.length} ${total - pickOrden.length === 1 ? 'carta' : 'cartas'} de la baraja`}
+            </h2>
+            <p className="mt-0.5 text-[11.5px] sm:text-[12.5px] opacity-80">
+              {repartoCompleto
+                ? 'El azar habló. Ahora podrás elegir 1 carta extra de tu mazo.'
+                : `Toca las cartas boca abajo para revelarlas (${pickOrden.length}/${total}).`}
+            </p>
+          </div>
 
-          {/* Mazo barajándose visualmente */}
-          <div className="mt-5 flex justify-center items-center h-24">
-            <div className="relative w-16 h-24">
-              {[0, 1, 2].map((idx) => (
-                <div
-                  key={`deck-${idx}`}
-                  className={`absolute inset-0 rounded-xl border-2 shadow-lg flex items-center justify-center ${
-                    !repartoCompleto ? 'eq-deck-shuffle' : ''
-                  } ${
-                    esSolar
-                      ? 'border-[#ffd166] bg-[linear-gradient(145deg,#6b3610,#2b1507)] text-[#ffe6a3]'
-                      : 'border-[#93c5fd] bg-[linear-gradient(145deg,#1d3d7a,#0c1a3a)] text-[#dbeafe]'
-                  }`}
-                  style={{
-                    transform: `translate(${(idx - 1) * 7}px, ${(idx - 1) * -3}px) rotate(${(idx - 1) * 6}deg)`,
-                    animationDelay: `${idx * 0.14}s`,
-                  }}
-                >
-                  {esSolar ? <Sun className="w-6 h-6 opacity-85" /> : <Moon className="w-6 h-6 opacity-85" />}
-                </div>
-              ))}
+          {/* Baraja abierta en abanico fluido sin barras de desplazamiento */}
+          <div className="flex-1 min-h-0 flex items-center justify-center overflow-hidden px-1 sm:px-4">
+            <div className="relative w-full max-w-[820px] h-[168px] sm:h-[212px] flex items-end justify-center overflow-visible">
+              {Array.from({ length: cantidadAbanico }).map((_, slotIdx) => {
+                const pickIndex = pickOrden.indexOf(slotIdx);
+                const estaElegida = pickIndex >= 0;
+                const cartaId = estaElegida ? humano.mano[pickIndex] : null;
+                const rel = slotIdx - centro;
+                const rotDeg = rel * 3.1;
+                const arcY = Math.abs(rel) * Math.abs(rel) * 1.15;
+                const pctLeft =
+                  cantidadAbanico <= 1 ? 50 : 6 + (slotIdx / (cantidadAbanico - 1)) * 88;
+                const deshabilitada = !estaElegida && repartoCompleto;
+
+                return (
+                  <button
+                    key={`fan-${slotIdx}`}
+                    type="button"
+                    disabled={deshabilitada}
+                    onClick={() => elegirCartaAbanico(slotIdx)}
+                    aria-label={
+                      estaElegida && cartaId
+                        ? `Carta elegida: ${nombreCarta(cartaId, nat)}`
+                        : `Sacar carta boca abajo ${slotIdx + 1}`
+                    }
+                    style={{
+                      left: `${pctLeft}%`,
+                      bottom: '10px',
+                      transform: estaElegida
+                        ? `translate(-50%, -26px) rotate(${rotDeg * 0.2}deg) scale(1.06)`
+                        : `translate(-50%, ${arcY}px) rotate(${rotDeg}deg)`,
+                      zIndex: estaElegida ? 30 + pickIndex : 10 + slotIdx,
+                    }}
+                    className={`eq-flip-card absolute w-[clamp(56px,9.6vw,106px)] h-[clamp(84px,14vw,154px)] transition-transform duration-300 ease-out rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#f5c763] ${
+                      estaElegida
+                        ? 'is-flipped cursor-default'
+                        : deshabilitada
+                          ? 'opacity-45 cursor-not-allowed'
+                          : 'cursor-pointer hover:-translate-y-7 hover:z-40'
+                    }`}
+                  >
+                    <div className="eq-flip-inner">
+                      <div
+                        className={`eq-flip-face eq-flip-back rounded-lg sm:rounded-xl border-2 p-1 shadow-[0_10px_22px_rgba(0,0,0,0.68)] flex flex-col items-center justify-center gap-1 ${
+                          esSolar
+                            ? 'border-[#f5c763] bg-[radial-gradient(circle_at_50%_38%,#9c5414_0%,#3a1b08_68%,#1d0d04_100%)] text-[#ffe59e]'
+                            : 'border-[#93c5fd] bg-[radial-gradient(circle_at_50%_38%,#2856ad_0%,#0f214a_68%,#070e24_100%)] text-[#dbeafe]'
+                        }`}
+                      >
+                        <div
+                          className={`w-full h-full rounded-md sm:rounded-lg border border-dashed flex flex-col items-center justify-center gap-1 ${
+                            esSolar ? 'border-[#fde68a]/60' : 'border-[#bfdbfe]/60'
+                          }`}
+                        >
+                          <div
+                            className={`w-7 h-7 sm:w-9 sm:h-9 rounded-full border-2 flex items-center justify-center ${
+                              esSolar
+                                ? 'border-[#ffd166]/85 bg-[#f59e0b]/20'
+                                : 'border-[#93c5fd]/85 bg-[#3b82f6]/20'
+                            }`}
+                          >
+                            {esSolar ? <Sun className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <Moon className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
+                          </div>
+                          <span className="hidden sm:inline font-display text-[8px] font-bold tracking-[0.14em] uppercase opacity-90">
+                            EQUINOX
+                          </span>
+                        </div>
+                      </div>
+                      <div className="eq-flip-face eq-flip-front rounded-lg sm:rounded-xl ring-2 ring-[#f5c763] shadow-[0_14px_30px_rgba(0,0,0,0.65)] flex items-center justify-center overflow-hidden bg-[#0c1428]">
+                        {cartaId && (
+                          <div className="scale-[0.52] sm:scale-[0.76] origin-center pointer-events-none">
+                            <CardView id={cartaId} naturalezaLider={nat} variante="modal" />
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          {/* Cartas reveladas progresivamente */}
-          <div className="mt-4 flex flex-wrap justify-center gap-3 min-h-[210px] items-center">
-            {humano.mano.map((id, idx) => {
-              const visible = idx < reveladas;
-              if (!visible) {
+          {/* Bandeja compacta de cartas ya sacadas en una sola fila */}
+          <div className="shrink-0">
+            <div className="flex flex-nowrap items-center justify-center gap-1 sm:gap-2 overflow-hidden min-h-[34px]">
+              {Array.from({ length: total }).map((_, idx) => {
+                const revelada = idx < pickOrden.length;
+                const cid = revelada ? humano.mano[idx] : null;
                 return (
                   <div
-                    key={`pending-${idx}`}
-                    className={`w-[132px] h-[186px] rounded-xl border-2 border-dashed flex items-center justify-center opacity-40 ${
-                      esSolar
-                        ? 'border-[#f5c763]/60 bg-[#2a1a0e]/60'
-                        : 'border-[#8ec2ff]/60 bg-[#102042]/60'
+                    key={`slot-${idx}`}
+                    className={`min-w-0 max-w-[140px] truncate px-2 py-1 rounded-lg border text-[10px] sm:text-[11px] font-bold transition-all ${
+                      revelada && cid
+                        ? 'border-[#f5c763]/75 bg-[#f5c763]/16 text-[#fff4c4]'
+                        : 'border-white/20 bg-white/5 text-white/45 border-dashed'
                     }`}
                   >
-                    <Star className="w-5 h-5 opacity-60" />
+                    {revelada && cid ? `${idx + 1}. ${nombreCarta(cid, nat)}` : `#${idx + 1}`}
                   </div>
                 );
-              }
-              return (
-                <div
-                  key={`revealed-${id}-${idx}`}
-                  className="eq-deal-card pointer-events-none rounded-xl ring-2 ring-[#f5c763]/65 shadow-[0_10px_24px_rgba(0,0,0,0.5)]"
-                >
-                  <CardView id={id} naturalezaLider={nat} variante="modal" />
-                </div>
-              );
-            })}
-          </div>
+              })}
+            </div>
 
-          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-            {repartoCompleto ? (
-              <button
-                type="button"
-                onClick={() => onTerminarReparto?.()}
-                className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-[var(--eq-accent)] hover:bg-[var(--eq-accent-hover)] text-[var(--eq-accent-ink)] font-display font-bold text-[14px] shadow-lg cursor-pointer"
-              >
-                <Check className="w-4 h-4" />
-                Elegir carta extra
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => onTerminarReparto?.()}
-                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl border border-white/30 bg-white/10 hover:bg-white/18 text-white font-semibold text-[13px] cursor-pointer"
-              >
-                <FastForward className="w-4 h-4" />
-                Omitir animación
-              </button>
-            )}
+            <div className="mt-3 flex flex-nowrap items-center justify-center gap-2.5">
+              {repartoCompleto ? (
+                <button
+                  type="button"
+                  onClick={() => onTerminarReparto?.()}
+                  className="inline-flex items-center gap-2 px-6 py-2 rounded-xl bg-[var(--eq-accent)] hover:bg-[var(--eq-accent-hover)] text-[var(--eq-accent-ink)] font-display font-bold text-[13.5px] shadow-lg cursor-pointer whitespace-nowrap"
+                >
+                  <Check className="w-4 h-4" />
+                  Elegir carta extra
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={elegirAlAzarRestantes}
+                    className="inline-flex items-center gap-1.5 px-4 sm:px-5 py-2 rounded-xl bg-[var(--eq-accent)] hover:bg-[var(--eq-accent-hover)] text-[var(--eq-accent-ink)] font-display font-bold text-[12.5px] sm:text-[13px] shadow-lg cursor-pointer whitespace-nowrap"
+                  >
+                    <Sparkles className="w-4 h-4" />
+                    Elegir al azar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onTerminarReparto?.()}
+                    className="inline-flex items-center gap-1.5 px-4 sm:px-5 py-2 rounded-xl border border-white/30 bg-white/10 hover:bg-white/18 text-white font-semibold text-[12.5px] sm:text-[13px] cursor-pointer whitespace-nowrap"
+                  >
+                    <FastForward className="w-4 h-4" />
+                    Omitir
+                  </button>
+                </>
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -273,7 +376,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
           className="fixed inset-0 bg-gradient-to-b from-[#070b18]/84 via-[#0a1026]/78 to-[#070b18]/94"
           aria-hidden="true"
         />
-        <div className="relative z-10 w-full max-w-[840px] max-h-[92dvh] overflow-y-auto eq-scroll rounded-2xl border border-[#e5c16c]/55 bg-[#0c1428]/95 text-[#f8f5ec] p-5 sm:p-7 text-center shadow-[0_12px_32px_rgba(0,0,0,0.65)]">
+        <div className="relative z-10 w-full max-w-[840px] max-h-[92dvh] overflow-y-auto eq-scroll rounded-2xl border border-[#e5c16c]/55 bg-[#0c1428]/95 text-[#f8f5ec] p-5 sm:p-7 pb-24 text-center shadow-[0_12px_32px_rgba(0,0,0,0.65)]">
           <p className="text-[11px] font-semibold tracking-[0.14em] uppercase text-[#e8cf91]">
             Preparación de batalla · {humano.lider}
           </p>
@@ -284,26 +387,29 @@ export const GameModals: React.FC<GameModalsProps> = ({
             Elige tu carta inicial extra
           </h2>
 
-          {/* Cartas ya repartidas visualmente */}
-          <div className="mt-4 rounded-2xl border border-[#f5c763]/40 bg-[#18223d]/80 px-4 py-3.5 shadow-inner">
-            <div className="flex items-center justify-center gap-2 mb-2.5">
-              <span className="h-px w-8 bg-gradient-to-r from-transparent to-[#e8cf91]/60" />
-              <p className="text-[11px] font-extrabold uppercase tracking-[0.16em] text-[#ffe49e]">
-                Ya en tu mano ({humano.mano.length} {humano.mano.length === 1 ? 'carta' : 'cartas'})
+          {/* Cartas ya repartidas en una sola fila compacta de miniaturas */}
+          <div className="mt-3 rounded-xl border border-[#f5c763]/40 bg-[#18223d]/80 px-2.5 py-2 shadow-inner">
+            <div className="flex items-center justify-center gap-2 mb-1.5">
+              <span className="h-px w-6 bg-gradient-to-r from-transparent to-[#e8cf91]/60" />
+              <p className="text-[10.5px] font-extrabold uppercase tracking-[0.14em] text-[#ffe49e]">
+                Ya en tu mano ({humano.mano.length})
               </p>
-              <span className="h-px w-8 bg-gradient-to-l from-transparent to-[#e8cf91]/60" />
+              <span className="h-px w-6 bg-gradient-to-l from-transparent to-[#e8cf91]/60" />
             </div>
-            <div className="flex flex-wrap justify-center gap-2.5">
+            <div className="flex flex-nowrap items-center justify-center gap-1.5 sm:gap-2 overflow-hidden py-0.5">
               {humano.mano.map((id, idx) => (
                 <div
                   key={`deal-${id}-${idx}`}
-                  className="pointer-events-none rounded-xl ring-2 ring-[#f5c763]/55 shadow-[0_6px_18px_rgba(0,0,0,0.45)] opacity-95 scale-[0.94] -my-1"
+                  title={nombreCarta(id, nat)}
+                  className="pointer-events-none relative shrink-0 w-[68px] h-[94px] sm:w-[82px] sm:h-[112px] rounded-lg ring-1 ring-[#f5c763]/55 shadow-[0_4px_12px_rgba(0,0,0,0.45)] overflow-hidden bg-[#0c1428] flex items-center justify-center"
                 >
-                  <CardView
-                    id={id}
-                    naturalezaLider={nat}
-                    variante="modal"
-                  />
+                  <div className="scale-[0.51] sm:scale-[0.61] origin-center">
+                    <CardView
+                      id={id}
+                      naturalezaLider={nat}
+                      variante="modal"
+                    />
+                  </div>
                 </div>
               ))}
             </div>
@@ -329,29 +435,28 @@ export const GameModals: React.FC<GameModalsProps> = ({
               />
             ))}
           </div>
+        </div>
 
-          <div className="mt-5 flex flex-col items-center gap-2">
+        {/* Botón flotante de confirmación siempre visible */}
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 rounded-2xl border-2 border-[#f5c763]/75 bg-[#0a1226]/96 px-4 py-2.5 shadow-[0_14px_38px_rgba(0,0,0,0.82)] max-w-[calc(100vw-24px)]">
+          <p className="text-[12px] sm:text-[13px] text-[#ffe599] font-semibold whitespace-nowrap truncate">
             {cartaExtraElegida ? (
-              <p className="text-[12.5px] text-[#ffe599] font-semibold">
-                Seleccionada: <span className="font-bold">{nombreCarta(cartaExtraElegida, nat)}</span>
-              </p>
+              <>Elegida: <span className="font-bold text-white">{nombreCarta(cartaExtraElegida, nat)}</span></>
             ) : (
-              <p className="text-[12px] text-[#b9c6e2]">
-                Pulsa una carta para preseleccionarla antes de confirmar.
-              </p>
+              <span className="text-[#cbd5e1]">Toca una carta para elegirla</span>
             )}
-            <button
-              type="button"
-              disabled={!cartaExtraElegida}
-              onClick={() => {
-                if (cartaExtraElegida) onElegirInicial(cartaExtraElegida);
-              }}
-              className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-[var(--eq-accent)] hover:bg-[var(--eq-accent-hover)] text-[var(--eq-accent-ink)] font-display font-bold text-[14px] shadow-lg disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-all"
-            >
-              <Check className="w-4 h-4" />
-              Confirmar carta extra
-            </button>
-          </div>
+          </p>
+          <button
+            type="button"
+            disabled={!cartaExtraElegida}
+            onClick={() => {
+              if (cartaExtraElegida) onElegirInicial(cartaExtraElegida);
+            }}
+            className="inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-[var(--eq-accent)] hover:bg-[var(--eq-accent-hover)] text-[var(--eq-accent-ink)] font-display font-bold text-[13.5px] shadow-lg disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-all whitespace-nowrap shrink-0"
+          >
+            <Check className="w-4 h-4" />
+            Confirmar
+          </button>
         </div>
       </div>
     );
@@ -539,253 +644,14 @@ export const GameModals: React.FC<GameModalsProps> = ({
   }
 
   if (estado.subfase === 'BATALLA_CIELO' && estado.batalla) {
-    const b = estado.batalla;
-    const miTurno = b.turno === 0;
-    const { pv: pvMaxLider } = estadisticasLiderActual(estado);
-    const atqHumano = ataqueLiderActual(estado, humano);
-    const atqRival = ataqueLiderActual(estado, rival);
-    const cantAumento = humano.mano.filter((id) => id === 'aumento').length;
-    const cantProteccion = humano.mano.filter((id) => id === 'proteccion').length;
-    const puedeCarta = miTurno && humano.bonosUsadosRonda < REGLAS.maxBonosCieloPorTurno;
-    const defensasRivales = rival.defensas.filter((d) => d.pv > 0);
-    const nivelFase = (estado.fase + 1) * 25;
-
-    const colorBarraHp = (pct: number) =>
-      pct > 55
-        ? 'bg-gradient-to-r from-[#22c55e] to-[#86efac]'
-        : pct > 25
-          ? 'bg-gradient-to-r from-[#eab308] to-[#fde047]'
-          : 'bg-gradient-to-r from-[#dc2626] to-[#f87171]';
-
-    const pctRival = Math.max(0, Math.min(100, (b.pvLideres[1] / pvMaxLider) * 100));
-    const pctHumano = Math.max(0, Math.min(100, (b.pvLideres[0] / pvMaxLider) * 100));
-    const rivalSolar = rival.lider === 'Kopos';
-    const humanoSolar = humano.lider === 'Kopos';
-
     return (
-      <div
-        className="fixed inset-0 z-40 flex items-center justify-center p-2 sm:p-5 eq-anim-fade"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Batalla Astral entre Legendarios"
-      >
-        <div
-          className="fixed inset-0 bg-[#090d22]/94"
-          aria-hidden="true"
-        />
-
-        {/* Consola de Batalla Astral estilo Pokémon */}
-        <div className="relative z-10 w-full max-w-[780px] max-h-[92dvh] overflow-y-auto eq-scroll rounded-3xl border-4 border-[#e8d59e] shadow-[0_0_28px_rgba(120,160,255,0.28)] bg-[#141938] text-white">
-          {/* Escenario diagonal de combate */}
-          <div className="relative h-[300px] sm:h-[340px] w-full overflow-hidden bg-[linear-gradient(180deg,#1a2661_0%,#2b2b72_44%,#1d3d6b_72%,#13284a_100%)]">
-            <div className="absolute inset-0 eq-starfield opacity-90 pointer-events-none" aria-hidden="true" />
-            {/* Resplandor central de choque astral */}
-            <div
-              className="absolute inset-0 bg-[radial-gradient(ellipse_60%_45%_at_50%_58%,rgba(255,232,165,0.18),transparent_72%)] pointer-events-none"
-              aria-hidden="true"
-            />
-
-            {/* Placa superior izquierda: RIVAL (estilo Pokémon) */}
-            <div className="absolute top-3 left-3 sm:top-6 sm:left-7 w-[178px] sm:w-[260px] rounded-xl border-2 border-[#d4c49a] bg-[#f8f5ec] text-[#1a1829] px-2.5 py-2 sm:px-3 shadow-xl">
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="font-display text-[15px] sm:text-[17px] font-extrabold tracking-wide truncate">
-                  {rival.lider.toUpperCase()}
-                </span>
-                <span className="text-[11px] font-extrabold text-[#4b4766] tabular-nums">
-                  Nv.{nivelFase}
-                </span>
-              </div>
-              <div className="mt-1.5 flex items-center gap-2">
-                <span className="text-[10px] font-black text-[#c27a0e] tracking-tight">PV</span>
-                <div className="flex-1 h-2.5 rounded-full bg-[#2f2d3e] p-[2px]">
-                  <div
-                    className={`h-full rounded-full transition-all duration-500 ${colorBarraHp(pctRival)}`}
-                    style={{ width: `${pctRival}%` }}
-                  />
-                </div>
-              </div>
-              <div className="mt-1 flex items-center justify-between text-[10.5px] font-bold text-[#4a4760] tabular-nums">
-                <span>ATQ {atqRival} {bonoFaseDeLider(estado, rival) > 0 ? '★' : ''}</span>
-                <span>
-                  {rival.escudoLider > 0 ? `Esc +${rival.escudoLider} · ` : ''}
-                  {b.pvLideres[1]}/{pvMaxLider}
-                </span>
-              </div>
-            </div>
-
-            {/* Pedestal + Sprite Rival (arriba derecha) */}
-            <div className="absolute top-12 right-3 sm:top-10 sm:right-14 flex flex-col items-center">
-              <div
-                className={`relative z-10 w-20 h-20 sm:w-32 sm:h-32 rounded-full p-1 border-[3px] transition-transform duration-300 ${
-                  rivalSolar
-                    ? 'border-[#ffe599] bg-gradient-to-tr from-[#ff8a24] to-[#fff1b5]'
-                    : 'border-[#c4ebff] bg-gradient-to-tr from-[#4b92ff] to-[#e6f8ff]'
-                } ${!miTurno ? 'scale-110 shadow-[0_0_32px_rgba(255,220,130,0.8)]' : 'shadow-xl'}`}
-              >
-                <img
-                  src={RETRATO_LIDER_MODAL[rival.lider]}
-                  alt={rival.lider}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover rounded-full -scale-x-100"
-                />
-              </div>
-              {/* Base elíptica flotante */}
-              <div
-                className={`-mt-4 w-32 sm:w-44 h-8 rounded-[50%] border-2 ${
-                  rivalSolar
-                    ? 'border-[#ffcf6e]/80 bg-[radial-gradient(ellipse_at_center,#7a3d14_0%,#2d1624_80%)]'
-                    : 'border-[#9ad4ff]/80 bg-[radial-gradient(ellipse_at_center,#1b4d8a_0%,#0f1c3d_80%)]'
-                } shadow-[0_10px_24px_rgba(0,0,0,0.55)]`}
-                aria-hidden="true"
-              />
-            </div>
-
-            {/* Pedestal + Sprite Jugador (abajo izquierda) */}
-            <div className="absolute bottom-3 left-3 sm:bottom-4 sm:left-14 flex flex-col items-center">
-              <div
-                className={`relative z-10 w-22 h-22 sm:w-36 sm:h-36 rounded-full p-1 border-[3.5px] transition-transform duration-300 ${
-                  humanoSolar
-                    ? 'border-[#ffe599] bg-gradient-to-tr from-[#ff8a24] to-[#fff1b5]'
-                    : 'border-[#c4ebff] bg-gradient-to-tr from-[#4b92ff] to-[#e6f8ff]'
-                } ${miTurno ? 'scale-105 shadow-[0_0_34px_rgba(255,225,135,0.82)]' : 'shadow-xl'}`}
-              >
-                <img
-                  src={RETRATO_LIDER_MODAL[humano.lider]}
-                  alt={humano.lider}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover rounded-full"
-                />
-              </div>
-              <div
-                className={`-mt-5 w-36 sm:w-48 h-9 rounded-[50%] border-2 ${
-                  humanoSolar
-                    ? 'border-[#ffcf6e]/85 bg-[radial-gradient(ellipse_at_center,#8c4616_0%,#2d1624_80%)]'
-                    : 'border-[#9ad4ff]/85 bg-[radial-gradient(ellipse_at_center,#1f599e_0%,#0f1c3d_80%)]'
-                } shadow-[0_12px_26px_rgba(0,0,0,0.58)]`}
-                aria-hidden="true"
-              />
-            </div>
-
-            {/* Placa inferior derecha: JUGADOR (estilo Pokémon) */}
-            <div className="absolute bottom-3 right-3 sm:bottom-6 sm:right-7 w-[184px] sm:w-[275px] rounded-xl border-2 border-[#d4c49a] bg-[#f8f5ec] text-[#1a1829] px-2.5 py-2 sm:px-3 sm:py-2.5 shadow-xl">
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="font-display text-[15px] sm:text-[17px] font-extrabold tracking-wide truncate">
-                  {humano.lider.toUpperCase()}
-                </span>
-                <span className="text-[11px] font-extrabold text-[#4b4766] tabular-nums">
-                  Nv.{nivelFase}
-                </span>
-              </div>
-              <div className="mt-1.5 flex items-center gap-2">
-                <span className="text-[10px] font-black text-[#c27a0e] tracking-tight">PV</span>
-                <div className="flex-1 h-2.5 rounded-full bg-[#2f2d3e] p-[2px]">
-                  <div
-                    className={`h-full rounded-full transition-all duration-500 ${colorBarraHp(pctHumano)}`}
-                    style={{ width: `${pctHumano}%` }}
-                  />
-                </div>
-              </div>
-              <div className="mt-1 flex items-center justify-between text-[11px] font-extrabold text-[#1f1c33] tabular-nums">
-                <span className="text-[#4a4760]">
-                  ATQ {atqHumano} {bonoFaseDeLider(estado, humano) > 0 ? '★' : ''}
-                  {humano.escudoLider > 0 ? ` · Esc +${humano.escudoLider}` : ''}
-                </span>
-                <span>{b.pvLideres[0]} / {pvMaxLider}</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Caja clásica inferior de Pokémon: diálogo + menú 2x2 */}
-          <div className="grid grid-cols-1 sm:grid-cols-[1.15fr_1fr] border-t-4 border-[#e8d59e] bg-[#212b54]">
-            {/* Cuadro de narración */}
-            <div className="p-4 sm:p-5 flex flex-col justify-between border-b-2 sm:border-b-0 sm:border-r-4 border-[#e8d59e] min-h-[116px] text-left bg-[#1d2547]">
-              <p className="font-display text-[14px] sm:text-[15.5px] font-semibold leading-snug text-[#fff8e6]">
-                {b.esperandoPpt
-                  ? `¡Duelo Astral! Elige Piedra, Papel o Tijera (+${REGLAS.curaPptBatallaCielo} PV al ganador).${b.ultimoPpt ? ` ${b.ultimoPpt}` : ''}`
-                  : b.ultimoGolpe}
-              </p>
-              <span className="mt-2 text-[10.5px] font-semibold tracking-wider uppercase text-[#c7d3f5]">
-                Batalla Astral · Fase {estado.fase + 1} · {miTurno ? '¿Qué hará ' + humano.lider + '?' : rival.lider + ' está atacando...'}
-              </span>
-            </div>
-
-            {/* Cuadrícula de comandos 2x2 o Piedra/Papel/Tijera */}
-            <div className="p-3 bg-[#f8f5ec] text-[#1a1829] flex items-center justify-center">
-              {b.esperandoPpt ? (
-                <div className="grid grid-cols-3 gap-2 w-full">
-                  {SIGNOS_PPT.map((signo) => (
-                    <button
-                      key={signo}
-                      type="button"
-                      onClick={() => onResolverPptCielo(signo)}
-                      className="py-3 px-1.5 rounded-xl border-2 border-[#3c2d6e] bg-gradient-to-b from-[#fff] to-[#e6dff7] hover:border-[#d99b26] hover:-translate-y-0.5 font-display text-[13px] font-extrabold text-[#1f163b] shadow transition-all cursor-pointer"
-                    >
-                      <span className="block text-lg leading-none">
-                        {signo === 'Piedra' ? '✊' : signo === 'Papel' ? '✋' : '✌'}
-                      </span>
-                      <span className="block mt-1">{signo}</span>
-                    </button>
-                  ))}
-                </div>
-              ) : miTurno ? (
-                <div className="grid grid-cols-2 gap-2 w-full">
-                  <button
-                    type="button"
-                    onClick={() => onGolpeCielo('lider')}
-                    className="py-2.5 px-3 rounded-xl border-2 border-[#c27012] bg-gradient-to-b from-[#ffe29a] to-[#f0ab35] hover:brightness-105 text-[#211203] font-display text-[13.5px] font-extrabold shadow cursor-pointer text-left"
-                  >
-                    ▸ GOLPEAR
-                    <span className="block text-[10px] font-sans font-bold opacity-80">
-                      {atqHumano} daño a {rival.lider}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={defensasRivales.length === 0}
-                    onClick={() => {
-                      if (defensasRivales[0]) onGolpeCielo(defensasRivales[0].uid);
-                    }}
-                    className="py-2.5 px-3 rounded-xl border-2 border-[#3366b0] bg-gradient-to-b from-[#d8ebff] to-[#9fc8fa] hover:brightness-105 text-[#0f2547] font-display text-[13px] font-extrabold shadow disabled:opacity-40 cursor-pointer text-left"
-                  >
-                    ▸ DEFENSA
-                    <span className="block text-[10px] font-sans font-bold opacity-80">
-                      {defensasRivales[0]
-                        ? `${CARTAS[defensasRivales[0].id].nombre} (${defensasRivales[0].pv} PV)`
-                        : 'Sin defensas'}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!puedeCarta || cantAumento === 0}
-                    onClick={() => onCartaCielo('aumento')}
-                    className="py-2.5 px-3 rounded-xl border-2 border-[#b54120] bg-gradient-to-b from-[#ffd7cc] to-[#ffa58c] hover:brightness-105 text-[#3d1106] font-display text-[12.5px] font-extrabold shadow disabled:opacity-40 cursor-pointer text-left"
-                  >
-                    ▸ +1 ATAQUE
-                    <span className="block text-[10px] font-sans font-bold opacity-80">
-                      Cartas: {cantAumento}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!puedeCarta || cantProteccion === 0}
-                    onClick={() => onCartaCielo('proteccion')}
-                    className="py-2.5 px-3 rounded-xl border-2 border-[#1b7a78] bg-gradient-to-b from-[#ccf7f5] to-[#8ae0dc] hover:brightness-105 text-[#08302f] font-display text-[12.5px] font-extrabold shadow disabled:opacity-40 cursor-pointer text-left"
-                  >
-                    ▸ ESCUDO
-                    <span className="block text-[10px] font-sans font-bold opacity-80">
-                      Cartas: {cantProteccion}
-                    </span>
-                  </button>
-                </div>
-              ) : (
-                <p className="font-display text-[14px] font-bold text-[#2b2945]">
-                  Esperando ataque de {rival.lider}...
-                </p>
-              )}
-            </div>
-          </div>
-        </div>
-      </div>
+      <AstralTennisBattle
+        estado={estado}
+        sonidoActivo={sonidoActivo}
+        reducirAnimaciones={reducirAnimaciones}
+        onCartaCielo={onCartaCielo}
+        onFinalizar={(resultado) => onFinalizarBatallaAstral?.(resultado)}
+      />
     );
   }
 

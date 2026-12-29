@@ -71,6 +71,7 @@ interface ActionTrayProps {
   onCambiarCarrilDespliegue: (carril: Carril) => void;
   cubrirAlDesplegar: boolean;
   onToggleCubrirAlDesplegar: () => void;
+  onAvisoAccion?: (texto: string) => void;
 }
 
 /**
@@ -95,6 +96,7 @@ export const ActionTray: React.FC<ActionTrayProps> = ({
   onTerminarArrastreMano,
   cubrirAlDesplegar,
   onToggleCubrirAlDesplegar,
+  onAvisoAccion,
 }) => {
   const [orden, setOrden] = useState<OrdenBaraja>('mano');
   const dia = esDia(estado);
@@ -403,7 +405,20 @@ export const ActionTray: React.FC<ActionTrayProps> = ({
                             }}
                             onDragEnd={() => onTerminarArrastreMano?.()}
                             onClick={() => {
-                              if (!jugable) return;
+                              if (!jugable) {
+                                if (!esMiTurno) {
+                                  onAvisoAccion?.('No es tu turno para jugar cartas.');
+                                } else if (humano.horas < def.coste) {
+                                  onAvisoAccion?.(`Necesitas ${def.coste}h y solo tienes ${humano.horas}h.`);
+                                } else if (def.tipo === 'soldado' && humano.soldados.length >= REGLAS.maxSoldados && id !== 'lancero') {
+                                  onAvisoAccion?.('Ya tienes el máximo de soldados en el campo.');
+                                } else if (def.tipo === 'defensa' && humano.defensas.length >= REGLAS.maxDefensas) {
+                                  onAvisoAccion?.('Ya tienes el máximo de defensas en el campo.');
+                                } else {
+                                  onAvisoAccion?.('No cumples las condiciones para jugar esta carta ahora.');
+                                }
+                                return;
+                              }
                               if (esEspecial) {
                                 onUsarEspecial(indice, id);
                               } else {

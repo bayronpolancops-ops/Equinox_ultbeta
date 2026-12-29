@@ -54,11 +54,15 @@ export const RulesModal: React.FC<RulesModalProps> = ({ abierto, onCerrar }) => 
             <p className="text-[var(--eq-text-muted)]">
               Cada fase dura 12 horas en 3 rondas de 4h (tras elegir el talismán, el reloj cósmico
               avanza de 12 a 4, 8 y 12). Al completar las 12h estalla el Equinoccio (Sol vence a
-              Estrella, Estrella a Luna, Luna a Sol). En la Batalla Astral entre legendarios, cada
-              2 turnos se disputa un Piedra, Papel o Tijera que otorga +{REGLAS.curaPptBatallaCielo}{' '}
-              PV al ganador. Cuando cae un líder, inflige hasta {REGLAS.maxDanioTerritorioLider} de
-              daño directo al castillo rival. Un soldado marcado con Trascender conserva sus PV y
-              gana un escudo de {REGLAS.escudoTrascender} al iniciar la nueva fase.
+              Estrella, Estrella a Luna, Luna a Sol). Luego se desata la{' '}
+              <strong>Batalla Astral en tiempo real</strong> (estilo <em>Tennis for Two</em>):
+              ambos legendarios actúan como trampolines, lanzan una estrella entre obstáculos
+              destructibles hacia el Sol o la Luna del centro y usan poderes (Cometa, Gemelas y
+              Trampolín+). Cuando el astro explota,{' '}
+              <strong>gana quien le haya impactado más veces</strong> (no quien dé el último golpe)
+              e inflige hasta {REGLAS.maxDanioTerritorioLider} de daño al castillo rival. Un soldado
+              marcado con Trascender conserva sus PV y gana un escudo de {REGLAS.escudoTrascender}{' '}
+              al iniciar la nueva fase.
             </p>
           </section>
 

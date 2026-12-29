@@ -198,14 +198,24 @@ export function robarCarta(jugador: EstadoJugador): IdCarta | null {
   return carta;
 }
 
-/** Elige el carril con menos unidades del mismo tipo para mantener formación equilibrada. */
+/** Elige el carril con menos unidades de la misma categoría (terrestre vs aérea o defensa) para mantener formación equilibrada. */
 export function elegirCarrilLibre(
   jugador: EstadoJugador,
   esDefensa: boolean,
-  preferido?: Carril
+  preferido?: Carril,
+  esAerea = false
 ): Carril {
   if (preferido !== undefined) return preferido;
-  const lista = esDefensa ? jugador.defensas : jugador.soldados;
+  const esVol = (id: IdCarta) =>
+    id === 'helia' || id === 'brisol' || id === 'nyra' || id === 'lunet' || id === 'resucitadora';
+  const lista = esDefensa
+    ? jugador.defensas
+    : jugador.soldados.filter((s) => esVol(s.id) === esAerea);
+  const maxCupo = esDefensa
+    ? REGLAS.maxDefensas
+    : esAerea
+      ? REGLAS.maxVoladoresPorCarril
+      : REGLAS.maxTerrestresPorCarril;
   const conteos: [number, number, number] = [0, 0, 0];
   for (const u of lista) {
     conteos[u.carril] += 1;
@@ -215,7 +225,7 @@ export function elegirCarrilLibre(
   let mejor: Carril = 1;
   let min = Infinity;
   for (const c of orden) {
-    if (conteos[c] < min) {
+    if (conteos[c] < maxCupo && conteos[c] < min) {
       min = conteos[c];
       mejor = c;
     }
@@ -246,7 +256,9 @@ export function crearUnidad(
       .filter((n): n is string => Boolean(n))
   );
   const nombrePropio = asignarNombrePropio(id, nat, usados);
-  const carril = elegirCarrilLibre(jugador, def.tipo === 'defensa', opciones?.carril);
+  const esAerea =
+    id === 'helia' || id === 'brisol' || id === 'nyra' || id === 'lunet' || id === 'resucitadora';
+  const carril = elegirCarrilLibre(jugador, def.tipo === 'defensa', opciones?.carril, esAerea);
 
   return {
     uid: generarUid(estado, id),
@@ -358,6 +370,15 @@ export function crearNuevaPartida(
   const eleccionRival: IdCarta = tieneDefensa ? 'guardian' : 'torre';
   if (!tomarCartaDelMazo(rival, eleccionRival)) {
     robarCarta(rival);
+  }
+
+  // Defensas iniciales de regalo: 2 Torres en los costados y 1 Muralla en el centro para ambos jugadores.
+  for (const jugador of estado.jugadores) {
+    jugador.defensas.push(
+      crearUnidad(estado, jugador, 'torre', { carril: 0, animacion: null }),
+      crearUnidad(estado, jugador, 'muralla', { carril: 1, animacion: null }),
+      crearUnidad(estado, jugador, 'torre', { carril: 2, animacion: null })
+    );
   }
 
   sortearResidentes(estado);

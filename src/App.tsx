@@ -23,7 +23,6 @@ import {
   EstadoPartida,
   EstadisticasLocales,
   EstiloVisual,
-  EventoVisualPartida,
   IdCarta,
   ModoInteraccion,
   NATURALEZA_LIDER,
@@ -44,16 +43,21 @@ import {
   crearNuevaPartida,
   cruzarPuenteUnidad,
   cubrirUnidadAliada,
+  cupoLibreEnCarril,
   dejarDeCubrir,
   desbloquearAudio,
   descartarCarta,
   detenerMusicaFondo,
   ejecutarAtaque,
   ejecutarAtaqueDivididoGemelos,
+  ejecutarLluviaFlechasGemelos,
   ejecutarTurnoIA,
-  ejecutarTurnoLiderIA,
   elegirTalisman,
   esDia,
+  esUnidadADistancia,
+  esVoladora,
+  finalizarBatallaAstralRealTime,
+  fusionarArqueroDesdeMano,
   golpearEnCielo,
   iniciarMusicaFondo,
   iniciarRonda,
@@ -73,27 +77,33 @@ import {
   pasarRonda,
   puedeAtacar,
   puedeCampeonInvocarHada,
+  puedeCurarConHada,
+  puedeFusionarArqueroDesdeMano,
   pvMaxEfectivos,
   puedeAtacarObjetivoPorCarril,
   puedeCubrir,
   puedeUnirArqueros,
   puedeUsarEspecial,
   puedeUsarHada,
+  puedeUsarHadaSopor,
   reproducirSonido,
   resolverEquinoccio,
   resolverPptBatallaCielo,
   sacrificarUnidad,
   soldadosEnDescarte,
+  actualizarModoMusicaEpica,
   actualizarTemaMusica,
   unirArquerosGemelos,
   tomarCartaDelMazo,
   usarAriete,
   usarCartaEnBatallaCielo,
+  usarCurarHada,
   usarDespojo,
   usarEdificioPueblo,
   usarHabilidadPrestada,
   usarHabilidadResucitadora,
   usarHada,
+  usarHadaSopor,
   usarIntercambio,
   usarJoyaActiva,
   usarMartilloOrin,
@@ -108,7 +118,6 @@ import { ActionTray, PestanaBandeja } from './components/ActionTray';
 import { TitleScreen } from './components/TitleScreen';
 import { RulesModal } from './components/RulesModal';
 import { GameModals } from './components/GameModals';
-import { ActionSpotlight } from './components/ActionSpotlight';
 import { CardArt } from './components/CardArt';
 import { TalismanCrest } from './components/TalismanCrest';
 import { DeckModal, TipoPila } from './components/DeckModal';
@@ -178,7 +187,6 @@ export default function App() {
     indiceManoDevolver: number | null;
   } | null>(null);
   const [bannerFase, setBannerFase] = useState<{ texto: string; esSolar: boolean } | null>(null);
-  const [spotlight, setSpotlight] = useState<EventoVisualPartida | null>(null);
   const [inspeccionTalisman, setInspeccionTalisman] = useState<NombreTalisman | null>(null);
   const [inspeccionUnidad, setInspeccionUnidad] = useState<InspeccionCampo | null>(null);
   const [inspeccionCarta, setInspeccionCarta] = useState<IdCarta | null>(null);
@@ -192,17 +200,29 @@ export default function App() {
   const [carrilDespliegue, setCarrilDespliegue] = useState<Carril>(1);
   const [cubrirAlDesplegar, setCubrirAlDesplegar] = useState(false);
   const [repartoVisto, setRepartoVisto] = useState(false);
+  const [avisoAccion, setAvisoAccion] = useState<{ uid: number; texto: string } | null>(null);
 
   const timerIARef = useRef<number | null>(null);
   const timerBannerRef = useRef<number | null>(null);
-  const timerSpotlightRef = useRef<number | null>(null);
   const timerRelojRef = useRef<number | null>(null);
   const timerAstralRef = useRef<number | null>(null);
+  const timerAvisoRef = useRef<number | null>(null);
   const fasePreviaRef = useRef<number | null>(null);
   const rondaPreviaRef = useRef<number | null>(null);
   const subfasePreviaRef = useRef<EstadoPartida['subfase'] | null>(null);
-  const ultimoSpotlightUidRef = useRef<number | null>(null);
+  const ultimoAtaqueMsRef = useRef<number>(0);
   const finRegistradoRef = useRef(false);
+
+  const mostrarAviso = (texto: string) => {
+    setAvisoAccion({ uid: Date.now() + Math.random(), texto });
+    if (timerAvisoRef.current !== null) {
+      window.clearTimeout(timerAvisoRef.current);
+    }
+    timerAvisoRef.current = window.setTimeout(() => {
+      setAvisoAccion(null);
+      timerAvisoRef.current = null;
+    }, 2800);
+  };
 
   const subfaseActual = estado?.subfase ?? null;
   const modalPantallaCompleta =
@@ -251,14 +271,18 @@ export default function App() {
 
   useEffect(() => {
     const esSolarTema = estado ? esDia(estado) : prefs.liderFavorito === 'Kopos';
-    iniciarMusicaFondo(prefs.sonidoActivo, esSolarTema);
+    const esBatallaEpica = estado?.subfase === 'BATALLA_CIELO';
+    iniciarMusicaFondo(prefs.sonidoActivo, esSolarTema, esBatallaEpica);
   }, [prefs.sonidoActivo, prefs.liderFavorito, estado ? estado.fase : -1]);
 
   useEffect(() => {
     if (estado) {
       actualizarTemaMusica(esDia(estado));
+      actualizarModoMusicaEpica(estado.subfase === 'BATALLA_CIELO');
+    } else {
+      actualizarModoMusicaEpica(false);
     }
-  }, [estado ? esDia(estado) : null]);
+  }, [estado ? esDia(estado) : null, estado?.subfase]);
 
   // Cancela temporizadores pendientes y detiene música al desmontar.
   useEffect(() => {
@@ -270,31 +294,24 @@ export default function App() {
       if (timerBannerRef.current !== null) {
         window.clearTimeout(timerBannerRef.current);
       }
-      if (timerSpotlightRef.current !== null) {
-        window.clearTimeout(timerSpotlightRef.current);
-      }
       if (timerRelojRef.current !== null) {
         window.clearTimeout(timerRelojRef.current);
       }
       if (timerAstralRef.current !== null) {
         window.clearTimeout(timerAstralRef.current);
       }
+      if (timerAvisoRef.current !== null) {
+        window.clearTimeout(timerAvisoRef.current);
+      }
     };
   }, []);
 
-  // Destello rápido de ataque únicamente cuando hay interacción de combate.
+  // Registra el inicio de cada ataque 3D para evitar que la IA corte animaciones de combate.
   useEffect(() => {
-    const evento = estado?.ultimaAccionVisual ?? null;
-    if (!evento || evento.tipo !== 'interaccion' || evento.uid === ultimoSpotlightUidRef.current) {
-      return;
+    if (estado?.ataqueDirecto?.uid) {
+      ultimoAtaqueMsRef.current = performance.now();
     }
-    ultimoSpotlightUidRef.current = evento.uid;
-    setSpotlight(evento);
-    if (timerSpotlightRef.current !== null) {
-      window.clearTimeout(timerSpotlightRef.current);
-    }
-    timerSpotlightRef.current = window.setTimeout(() => setSpotlight(null), 500);
-  }, [estado?.ultimaAccionVisual?.uid]);
+  }, [estado?.ataqueDirecto?.uid]);
 
   // Animación transitoria de reloj astronómico en cada ronda (12 -> 4 -> 8 -> 12)
   // y resplandor de pantalla completa al entrar en Equinoccio / Batalla Astral.
@@ -329,7 +346,7 @@ export default function App() {
       if (timerRelojRef.current !== null) {
         window.clearTimeout(timerRelojRef.current);
       }
-      timerRelojRef.current = window.setTimeout(() => setRelojVisual(null), 2000);
+      timerRelojRef.current = window.setTimeout(() => setRelojVisual(null), 1980);
     };
 
     const dispararResplandor = (titulo: string, subtitulo: string) => {
@@ -341,7 +358,7 @@ export default function App() {
       if (timerAstralRef.current !== null) {
         window.clearTimeout(timerAstralRef.current);
       }
-      timerAstralRef.current = window.setTimeout(() => setResplandorAstral(null), 3100);
+      timerAstralRef.current = window.setTimeout(() => setResplandorAstral(null), 2850);
     };
 
     // Inicio de fase (12:00) únicamente DESPUÉS de elegir el talismán
@@ -432,6 +449,11 @@ export default function App() {
       window.clearTimeout(timerIARef.current);
     }
 
+    const transcurridoDesdeAtaque = performance.now() - ultimoAtaqueMsRef.current;
+    const esperaCombate =
+      ultimoAtaqueMsRef.current > 0 ? Math.max(0, 4100 - transcurridoDesdeAtaque) : 0;
+    const delayMs = Math.max(680, esperaCombate);
+
     timerIARef.current = window.setTimeout(() => {
       setEstado((prev) => {
         if (!prev || prev.subfase !== 'JUGANDO' || prev.activo !== 1) return prev;
@@ -443,7 +465,7 @@ export default function App() {
         }
         return next;
       });
-    }, 620);
+    }, delayMs);
 
     return () => {
       if (timerIARef.current !== null) {
@@ -451,57 +473,21 @@ export default function App() {
         timerIARef.current = null;
       }
     };
-  }, [estado?.subfase, estado?.activo, estado?.ronda, estado?.fase, estado?.turnoSeq]);
+  }, [
+    estado?.subfase,
+    estado?.activo,
+    estado?.ronda,
+    estado?.fase,
+    estado?.turnoSeq,
+    estado?.ataqueDirecto?.uid,
+  ]);
 
-  // Turno automático de la IA en la Batalla de Líderes en el Cielo.
-  useEffect(() => {
-    if (
-      !estado ||
-      estado.subfase !== 'BATALLA_CIELO' ||
-      !estado.batalla ||
-      estado.batalla.esperandoPpt ||
-      estado.batalla.turno !== 1
-    ) {
-      return;
-    }
-
-    if (timerIARef.current !== null) {
-      window.clearTimeout(timerIARef.current);
-    }
-
-    timerIARef.current = window.setTimeout(() => {
-      setEstado((prev) => {
-        if (
-          !prev ||
-          prev.subfase !== 'BATALLA_CIELO' ||
-          !prev.batalla ||
-          prev.batalla.esperandoPpt ||
-          prev.batalla.turno !== 1
-        ) {
-          return prev;
-        }
-        const next = clonarPartida(prev);
-        ejecutarTurnoLiderIA(next);
-        return next;
-      });
-    }, 760);
-
-    return () => {
-      if (timerIARef.current !== null) {
-        window.clearTimeout(timerIARef.current);
-        timerIARef.current = null;
-      }
-    };
-  }, [estado?.subfase, estado?.batalla?.turno, estado?.batalla?.esperandoPpt]);
+  // La Batalla Astral ahora se juega en tiempo real dentro de AstralTennisBattle.
 
   const limpiarTimer = () => {
     if (timerIARef.current !== null) {
       window.clearTimeout(timerIARef.current);
       timerIARef.current = null;
-    }
-    if (timerSpotlightRef.current !== null) {
-      window.clearTimeout(timerSpotlightRef.current);
-      timerSpotlightRef.current = null;
     }
     if (timerRelojRef.current !== null) {
       window.clearTimeout(timerRelojRef.current);
@@ -519,8 +505,7 @@ export default function App() {
   ) => {
     limpiarTimer();
     finRegistradoRef.current = false;
-    ultimoSpotlightUidRef.current = null;
-    setSpotlight(null);
+    ultimoAtaqueMsRef.current = 0;
     setRelojVisual(null);
     setResplandorAstral(null);
     setArrastreMano(null);
@@ -609,18 +594,35 @@ export default function App() {
         ? 'Arqueros gemelos (3+3): elige el 1º objetivo rival.'
         : 'Arqueros gemelos (3+3): elige el 2º objetivo rival.';
     }
+    if (modo.tipo === 'LLUVIA_FLECHAS') {
+      return 'Lluvia de flechas: elige el carril enemigo para infligir 2 de daño a todas sus unidades y defensas.';
+    }
     if (modo.tipo === 'DESPLEGAR') {
       const nat = NATURALEZA_LIDER[humano.lider];
       if (modo.idCarta === 'guardian' && modo.entrarCubriendo) {
         return 'Guardián: toca al aliado al que deseas entrar cubriendo directamente.';
       }
+      if (
+        modo.idCarta === 'lancero' &&
+        humano.soldados.some((s) => s.id === 'lancero' && !s.arquerosGemelos)
+      ) {
+        return 'Elige un carril (máx. 3 terrestres / 2 voladoras) o toca otro Arquero aliado para fusionarlo permanentemente.';
+      }
       const extras = [
         modo.bonosAtq > 0 ? `+${modo.bonosAtq} ATQ` : '',
         modo.bonosDef > 0 ? `+${modo.bonosDef} ESC` : '',
       ].filter(Boolean);
-      return `Elige un carril para desplegar ${nombreCarta(modo.idCarta, nat)}${
+      return `Elige un carril (máx. 3 terrestres / 2 voladoras) para desplegar ${nombreCarta(modo.idCarta, nat)}${
         extras.length ? ` (${extras.join(' · ')})` : ''
       }.`;
+    }
+    if (modo.tipo === 'CURAR_HADA') {
+      return 'Curación de Hada (1h): toca un aliado herido para restaurar +2 PV.';
+    }
+    if (modo.tipo === 'HADA_SOPOR') {
+      return modo.opcion === 'dormir_enemigo'
+        ? 'Arrullo Lunar/Solar (1h): toca un enemigo despierto para dormirlo 2 rondas.'
+        : 'Sueño Reparador (1h): toca un aliado despierto para dormirlo 1 ronda y curarlo +3 PV.';
     }
     if (modo.tipo === 'ARIETE') {
       return 'Ariete: elige la defensa rival (3 daño si está activa, o destruye si tiene 0 PV).';
@@ -635,12 +637,13 @@ export default function App() {
     if (modo.tipo === 'HADA') {
       const id = humano.mano[modo.indiceMano];
       const reqBase = objetivosRequeridosHada(rival, id);
+      const etiquetaColocar = `«Colocar ${nombreCarril(modo.carril ?? carrilDespliegue)}»`;
       if (reqBase === 0) {
-        return 'Hada: no hay enemigos en el campo. Pulsa «Sin atq.» para invocarla.';
+        return `Hada: no hay enemigos en el campo. Pulsa ${etiquetaColocar} para confirmar su posición.`;
       }
       const req = modo.modoAtaque === 'uno' ? 1 : reqBase;
       const desc = req === 1 ? 'todo el daño (2) a 1 rival' : '1+1 de daño a 2 rivales';
-      return `Hada: elige ${desc} (${modo.elegidos.length}/${req}) o pulsa «Sin atq.».`;
+      return `Hada: elige ${desc} (${modo.elegidos.length}/${req}) o pulsa ${etiquetaColocar}.`;
     }
     if (modo.tipo === 'JOYA' || modo.tipo === 'PRESTADA') {
       return 'Elige el objetivo para activar la joya (o cancela).';
@@ -738,6 +741,15 @@ export default function App() {
     const { indiceMano, idCarta, bonosAtq, bonosDef, uidAliadoCubrir } = modo;
     const def = CARTAS[idCarta];
     const bonos = bonosAtq > 0 || bonosDef > 0 ? { atq: bonosAtq, def: bonosDef } : undefined;
+    if ((def.tipo === 'soldado' || def.tipo === 'hada') && !cupoLibreEnCarril(humano, idCarta, carril)) {
+      const esAerea = esVoladora(idCarta);
+      mostrarAviso(
+        esAerea
+          ? `Carril aéreo ${nombreCarril(carril)} lleno (máx. 2 voladoras).`
+          : `Carril terrestre ${nombreCarril(carril)} lleno (máx. 3 unidades).`
+      );
+      return;
+    }
     if (def.tipo === 'hada') {
       const req = objetivosRequeridosHada(rival, idCarta);
       reproducirSonido('seleccionar', prefs.sonidoActivo);
@@ -792,7 +804,7 @@ export default function App() {
     );
     setCubrirAlDesplegar(false);
     narrarTexto(
-      `${nombreCarta(idHada, NATURALEZA_LIDER[humano.lider])} entra al campo sin atacar.`,
+      `${nombreCarta(idHada, NATURALEZA_LIDER[humano.lider])} se coloca en ${nombreCarril(carrilFinal)}.`,
       prefs.sonidoActivo
     );
   };
@@ -914,7 +926,11 @@ export default function App() {
       !esDefensa
     ) {
       const aliado = humano.soldados.find((s) => s.uid === uid);
-      if (!aliado || aliado.cubriendoUid) return;
+      if (!aliado) return;
+      if (aliado.cubriendoUid) {
+        mostrarAviso('Ese Guardián ya está cubriendo a otro aliado.');
+        return;
+      }
       const { indiceMano, bonosAtq, bonosDef } = modo;
       const bonos = bonosAtq > 0 || bonosDef > 0 ? { atq: bonosAtq, def: bonosDef } : undefined;
       setModo({ tipo: 'NINGUNO' });
@@ -933,6 +949,85 @@ export default function App() {
         { avanzar: true, sonido: 'escudo' }
       );
       setCubrirAlDesplegar(false);
+      return;
+    }
+
+    // 0a. Fusionar Arquero directo desde la mano con uno del campo (permanente)
+    if (
+      modo.tipo === 'DESPLEGAR' &&
+      modo.idCarta === 'lancero' &&
+      jugadorIndice === 0 &&
+      !esDefensa
+    ) {
+      const aliado = humano.soldados.find((s) => s.uid === uid);
+      if (aliado && aliado.id === 'lancero') {
+        if (aliado.arquerosGemelos) {
+          mostrarAviso('Esos Arqueros ya están fusionados permanentemente.');
+          return;
+        }
+        if (humano.horas < CARTAS.lancero.coste) {
+          mostrarAviso(`Necesitas ${CARTAS.lancero.coste}h para fusionar.`);
+          return;
+        }
+        const idxMano = modo.indiceMano;
+        setModo({ tipo: 'NINGUNO' });
+        setInspeccionUnidad(null);
+        actualizarPartida(
+          (next) => fusionarArqueroDesdeMano(next, next.jugadores[0], idxMano, uid),
+          { avanzar: true, sonido: 'invocar' }
+        );
+        return;
+      }
+    }
+
+    // 0a2. Curar aliado +2 PV con habilidad de Hada voladora
+    if (modo.tipo === 'CURAR_HADA' && jugadorIndice === 0 && !esDefensa) {
+      const aliado = humano.soldados.find((s) => s.uid === uid);
+      if (!aliado) return;
+      if (aliado.pv >= pvMaxEfectivos(humano, aliado)) {
+        mostrarAviso('Ese aliado ya tiene la vida al máximo.');
+        return;
+      }
+      const uidHada = modo.uidHada;
+      setModo({ tipo: 'NINGUNO' });
+      setInspeccionUnidad(null);
+      actualizarPartida(
+        (next) => usarCurarHada(next, next.jugadores[0], uidHada, uid),
+        { avanzar: true, sonido: 'curar' }
+      );
+      return;
+    }
+
+    // 0a3. Hada de sopor (Aurelia / Selena): dormir enemigo o dormir aliado para curarlo +3 PV
+    if (modo.tipo === 'HADA_SOPOR') {
+      if (modo.opcion === 'dormir_enemigo') {
+        if (jugadorIndice !== 1 || esDefensa) {
+          mostrarAviso('Elige una unidad enemiga despierta para dormirla.');
+          return;
+        }
+        const enemigo = rival.soldados.find((s) => s.uid === uid);
+        if (!enemigo || enemigo.turnosDormido > 0) {
+          mostrarAviso('Esa unidad ya está dormida.');
+          return;
+        }
+      } else {
+        if (jugadorIndice !== 0 || esDefensa) {
+          mostrarAviso('Elige una unidad aliada despierta para dormirla y curarla +3 PV.');
+          return;
+        }
+        const aliado = humano.soldados.find((s) => s.uid === uid);
+        if (!aliado || aliado.turnosDormido > 0) {
+          mostrarAviso('Ese aliado ya está dormido.');
+          return;
+        }
+      }
+      const { uidHada, opcion } = modo;
+      setModo({ tipo: 'NINGUNO' });
+      setInspeccionUnidad(null);
+      actualizarPartida(
+        (next) => usarHadaSopor(next, next.jugadores[0], uidHada, uid, opcion),
+        { avanzar: true, sonido: opcion === 'dormir_aliado' ? 'curar' : 'talisman' }
+      );
       return;
     }
 
@@ -1097,8 +1192,37 @@ export default function App() {
       return;
     }
 
-    // 6. Ejecutar ataque sobre unidad rival
+    // 6. Ejecutar ataque sobre unidad rival (con explicación clara si no se puede)
     if (modo.tipo === 'ATACAR' && jugadorIndice === 1) {
+      const atq = humano.soldados.find((s) => s.uid === modo.uidAtacante);
+      const obj =
+        rival.soldados.find((s) => s.uid === uid) ??
+        rival.defensas.find((d) => d.uid === uid && d.pv > 0);
+      if (!atq) return;
+      if (atq.turnosDormido > 0) {
+        mostrarAviso('Esta unidad está dormida y no puede atacar.');
+        return;
+      }
+      if (atq.cubriendoUid) {
+        mostrarAviso('Un Guardián cubriendo no puede atacar. Suelta la cobertura primero.');
+        return;
+      }
+      if (atq.atacoEstaRonda) {
+        mostrarAviso('Esta unidad ya actuó en esta ronda.');
+        return;
+      }
+      if (humano.horas < REGLAS.costeAtacar) {
+        mostrarAviso(`No tienes suficientes horas (requiere ${REGLAS.costeAtacar}h).`);
+        return;
+      }
+      if (obj && esVoladora(obj.id) && !esUnidadADistancia(atq.id)) {
+        mostrarAviso('No puedes dañar unidades voladoras con ataques cuerpo a cuerpo. Usa arqueros u hadas.');
+        return;
+      }
+      if (obj && !puedeAtacarObjetivoPorCarril(atq, rival, uid)) {
+        mostrarAviso('Objetivo fuera de alcance. Cambia de carril o cruza el puente (1h).');
+        return;
+      }
       actualizarPartida(
         (next) => ejecutarAtaque(next, next.jugadores[0], modo.uidAtacante, uid),
         { avanzar: true, sonido: 'ataque' }
@@ -1254,102 +1378,6 @@ export default function App() {
 
       {/* Mesa épica ajustada exactamente a 100dvh sin desborde vertical */}
       <main className="relative z-10 flex-1 min-h-0 w-full max-w-[1380px] mx-auto px-1.5 md:px-3 py-1 flex flex-col gap-1 overflow-hidden">
-        {/* Estadísticas de la unidad seleccionada arriba de la barra/joyas del rival (no tapa el tablero) */}
-        {(() => {
-          const uidSel =
-            modo.tipo === 'ATACAR' || modo.tipo === 'DIVIDIR_GEMELOS'
-              ? modo.uidAtacante
-              : modo.tipo === 'CUBRIR'
-                ? modo.uidProtector
-                : null;
-          if (!uidSel) return null;
-          const sel = humano.soldados.find((s) => s.uid === uidSel);
-          if (!sel) return null;
-          const atqBase = sel.arquerosGemelos
-            ? REGLAS.ataqueArquerosGemelos
-            : CARTAS[sel.id].ataque ?? 0;
-          const bonoFase = bonoFaseDeLider(estado, humano);
-          const bonoAries =
-            humano.talismanActivo === 'Aries' && !humano.primerAtaqueAriesUsado
-              ? REGLAS.bonoAriesPrimerAtaque
-              : 0;
-          const atqSel = ataqueEfectivoDe(estado, humano, sel);
-          const pvMaxSel = pvMaxEfectivos(humano, sel);
-          const nombreSel =
-            sel.nombrePropio ??
-            (sel.arquerosGemelos
-              ? 'Arqueros gemelos'
-              : nombreCarta(sel.id, NATURALEZA_LIDER[humano.lider]));
-          const desgloseAtq: string[] = [`Base ${atqBase}`];
-          if (sel.bonusAtaque > 0) desgloseAtq.push(`+${sel.bonusAtaque} bono`);
-          if (bonoFase > 0) desgloseAtq.push(`+${bonoFase} fase`);
-          if (bonoAries > 0) desgloseAtq.push(`+${bonoAries} Aries`);
-          const pvBase = sel.pvMaxBase || CARTAS[sel.id].pv || 1;
-          const bonoLeo = humano.talismanActivo === 'Leo' ? REGLAS.bonoLeoPvSoldado : 0;
-          const bonoCob =
-            sel.id === 'guardian' && sel.cubriendoUid ? REGLAS.bonoGuardianCubriendo : 0;
-          const totalProt =
-            sel.escudo + (sel.escudoPrestado ?? 0) + sel.mantoTrascender;
-          const estadoTexto = sel.cubriendoUid
-            ? 'Cubriendo mismo carril (6 PV · no ataca)'
-            : sel.prestandoEscudoUid
-              ? 'Prestando escudo (+3) · ataca libre'
-              : sel.avanzado
-                ? 'En territorio rival (puente cruzado)'
-                : sel.turnosDormido > 0
-                  ? 'Dormido este turno'
-                  : 'Listo para actuar';
-          return (
-            <div className="eq-info-bar eq-ornate-frame w-full rounded-xl border border-[#e2c680]/65 bg-[#0c162c]/95 px-2.5 sm:px-3 py-1.5 text-[#f8f5ec] flex flex-wrap items-center justify-between gap-2 eq-anim-enter">
-              <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1 text-[11px] tabular-nums">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="font-display text-[13px] font-bold text-[#ffe8ad] truncate">
-                    {nombreSel}
-                  </span>
-                  <span className="text-[10.5px] font-bold text-[#93c5fd] shrink-0">
-                    ({nombreCarril(sel.carril)})
-                  </span>
-                </div>
-                <span className="rounded-md bg-[#2b150c]/85 border border-[#f59e0b]/40 px-1.5 py-0.5 font-extrabold text-[#ffcb6b]">
-                  ⚔ {atqSel}
-                  <span className="ml-1 font-medium text-[9.5px] text-[#fde68a]/85 hidden sm:inline">
-                    {desgloseAtq.join(' · ')}
-                  </span>
-                </span>
-                <span className="rounded-md bg-[#0d2a1f]/85 border border-[#4ade80]/35 px-1.5 py-0.5 font-extrabold text-[#86efac]">
-                  ♥ {sel.pv}/{pvMaxSel}
-                  <span className="ml-1 font-medium text-[9.5px] text-[#bbf7d0]/85 hidden md:inline">
-                    Base {pvBase}
-                    {bonoLeo > 0 ? ` +${bonoLeo} Leo` : ''}
-                    {bonoCob > 0 ? ` +${bonoCob} cub.` : ''}
-                  </span>
-                </span>
-                {(totalProt > 0 || sel.inmune || sel.trasciende) && (
-                  <span className="inline-flex flex-wrap items-center gap-1.5 rounded-md bg-[#0b2540]/85 border border-[#38bdf8]/40 px-1.5 py-0.5 text-[10px] font-bold">
-                    {sel.escudo > 0 && <span className="text-[#93c5fd]">Esc +{sel.escudo}</span>}
-                    {(sel.escudoPrestado ?? 0) > 0 && <span className="text-[#67e8f9]">Prest +{sel.escudoPrestado}</span>}
-                    {sel.mantoTrascender > 0 && <span className="text-[#e9d5ff]">Manto +{sel.mantoTrascender}</span>}
-                    {sel.trasciende && <span className="text-[#fde047]">★ Trasciende</span>}
-                    {sel.inmune && <span className="text-[#5eead4]">◎ Inmune</span>}
-                  </span>
-                )}
-                <span className="text-[10.5px] text-[#cbd5e1] font-medium">
-                  {estadoTexto}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setModo({ tipo: 'NINGUNO' })}
-                aria-label="Cerrar estadísticas y cancelar selección"
-                title="Cerrar"
-                className="inline-flex items-center justify-center w-6 h-6 rounded-lg border border-white/25 bg-white/8 hover:bg-white/20 text-[#fff8e8] shrink-0 cursor-pointer transition-colors"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          );
-        })()}
-
         {/* Barra superior (extremo rival) */}
         <PlayerInfoBar
           estado={estado}
@@ -1492,11 +1520,48 @@ export default function App() {
             )}
             puedeUsarResucitadora={Boolean(
               resucitadoraSeleccionada &&
-                estado.activo === 0 &&
-                humano.horas >= REGLAS.costeHabilidad &&
-                soldadosEnDescarte(humano).length > 0 &&
-                humano.soldados.length < REGLAS.maxSoldados
+                puedeUsarHadaSopor(estado, humano, resucitadoraSeleccionada.uid)
             )}
+            puedeCurarHadaSeleccionado={Boolean(
+              atacanteSeleccionado &&
+                puedeCurarConHada(estado, humano, atacanteSeleccionado.uid)
+            )}
+            onIniciarCurarHada={() => {
+              if (!atacanteSeleccionado) return;
+              if (!puedeCurarConHada(estado, humano, atacanteSeleccionado.uid)) {
+                mostrarAviso('No hay aliados heridos o faltan horas (1h).');
+                return;
+              }
+              reproducirSonido('seleccionar', prefs.sonidoActivo);
+              setModo({ tipo: 'CURAR_HADA', uidHada: atacanteSeleccionado.uid });
+            }}
+            onIniciarHadaSoporEnemigo={() => {
+              if (!resucitadoraSeleccionada) return;
+              if (!rival.soldados.some((s) => s.turnosDormido === 0)) {
+                mostrarAviso('No hay enemigos despiertos para dormir.');
+                return;
+              }
+              reproducirSonido('seleccionar', prefs.sonidoActivo);
+              setModo({
+                tipo: 'HADA_SOPOR',
+                uidHada: resucitadoraSeleccionada.uid,
+                opcion: 'dormir_enemigo',
+              });
+            }}
+            onIniciarHadaSoporAliado={() => {
+              if (!resucitadoraSeleccionada) return;
+              if (!humano.soldados.some((s) => s.turnosDormido === 0)) {
+                mostrarAviso('No hay aliados despiertos para dormir y curar.');
+                return;
+              }
+              reproducirSonido('seleccionar', prefs.sonidoActivo);
+              setModo({
+                tipo: 'HADA_SOPOR',
+                uidHada: resucitadoraSeleccionada.uid,
+                opcion: 'dormir_aliado',
+              });
+            }}
+            onAvisoAccion={mostrarAviso}
             puedeSacrificarSeleccionado={Boolean(
               atacanteSeleccionado &&
                 estado.activo === 0 &&
@@ -1566,7 +1631,38 @@ export default function App() {
               reproducirSonido('seleccionar', prefs.sonidoActivo);
               setModo({ tipo: 'DIVIDIR_GEMELOS', uidAtacante: atacanteSeleccionado.uid });
             }}
+            onIniciarLluviaFlechas={() => {
+              if (!atacanteSeleccionado) return;
+              reproducirSonido('seleccionar', prefs.sonidoActivo);
+              setModo({ tipo: 'LLUVIA_FLECHAS', uidAtacante: atacanteSeleccionado.uid });
+            }}
+            onLluviaFlechasEnCarril={(carril) => {
+              if (modo.tipo !== 'LLUVIA_FLECHAS') return;
+              const uidAtq = modo.uidAtacante;
+              const hayEnemigos =
+                rival.soldados.some((s) => s.carril === carril) ||
+                rival.defensas.some((d) => d.pv > 0 && d.carril === carril);
+              if (!hayEnemigos) {
+                mostrarAviso('No hay enemigos en ese carril para la Lluvia de flechas.');
+                return;
+              }
+              actualizarPartida(
+                (next) => ejecutarLluviaFlechasGemelos(next, next.jugadores[0], uidAtq, carril),
+                { avanzar: true, sonido: 'ataque' }
+              );
+              setInspeccionUnidad(null);
+              setModo({ tipo: 'NINGUNO' });
+            }}
             onCambiarCarril={(uid, nuevoCarril) => {
+              const unit = humano.soldados.find((s) => s.uid === uid);
+              if (unit && unit.carril !== nuevoCarril && !cupoLibreEnCarril(humano, unit.id, nuevoCarril)) {
+                mostrarAviso(
+                  esVoladora(unit.id)
+                    ? `Carril aéreo ${nombreCarril(nuevoCarril)} lleno (máx. 2 voladoras).`
+                    : `Carril terrestre ${nombreCarril(nuevoCarril)} lleno (máx. 3 unidades).`
+                );
+                return;
+              }
               actualizarPartida(
                 (next) => cambiarCarrilUnidad(next, next.jugadores[0], uid, nuevoCarril),
                 { avanzar: false, sonido: 'seleccionar' }
@@ -1586,7 +1682,13 @@ export default function App() {
             onClickResucitadora={() => {
               if (!resucitadoraSeleccionada) return;
               reproducirSonido('seleccionar', prefs.sonidoActivo);
-              setResucitarModal({ uid: resucitadoraSeleccionada.uid, elegidos: [] });
+              setModo({
+                tipo: 'HADA_SOPOR',
+                uidHada: resucitadoraSeleccionada.uid,
+                opcion: rival.soldados.some((s) => s.turnosDormido === 0)
+                  ? 'dormir_enemigo'
+                  : 'dormir_aliado',
+              });
             }}
             onClickUnidad={handleClickUnidad}
             onLongPressUnidad={handleLongPressUnidad}
@@ -1609,6 +1711,15 @@ export default function App() {
                 return;
               }
               if (modo.tipo !== 'ATACAR') return;
+              const atq = humano.soldados.find((s) => s.uid === modo.uidAtacante);
+              if (atq && !puedeAtacarObjetivoPorCarril(atq, rival, null)) {
+                mostrarAviso('No puedes atacar el castillo mientras haya una defensa operativa en tu carril.');
+                return;
+              }
+              if (humano.horas < REGLAS.costeAtacar) {
+                mostrarAviso(`Necesitas ${REGLAS.costeAtacar}h para atacar el castillo.`);
+                return;
+              }
               actualizarPartida(
                 (next) => ejecutarAtaque(next, next.jugadores[0], modo.uidAtacante, null),
                 { avanzar: true, sonido: 'ataque' }
@@ -1698,10 +1809,7 @@ export default function App() {
           )}
           puedeUsarResucitadora={Boolean(
             resucitadoraSeleccionada &&
-              estado.activo === 0 &&
-              humano.horas >= REGLAS.costeHabilidad &&
-              soldadosEnDescarte(humano).length > 0 &&
-              humano.soldados.length < REGLAS.maxSoldados
+              puedeUsarHadaSopor(estado, humano, resucitadoraSeleccionada.uid)
           )}
           puedeSacrificarSeleccionado={Boolean(
             atacanteSeleccionado &&
@@ -1768,6 +1876,28 @@ export default function App() {
             if (!atacanteSeleccionado) return;
             reproducirSonido('seleccionar', prefs.sonidoActivo);
             setModo({ tipo: 'DIVIDIR_GEMELOS', uidAtacante: atacanteSeleccionado.uid });
+          }}
+          onIniciarLluviaFlechas={() => {
+            if (!atacanteSeleccionado) return;
+            reproducirSonido('seleccionar', prefs.sonidoActivo);
+            setModo({ tipo: 'LLUVIA_FLECHAS', uidAtacante: atacanteSeleccionado.uid });
+          }}
+          onLluviaFlechasEnCarril={(carril) => {
+            if (modo.tipo !== 'LLUVIA_FLECHAS') return;
+            const uidAtq = modo.uidAtacante;
+            const hayEnemigos =
+              rival.soldados.some((s) => s.carril === carril) ||
+              rival.defensas.some((d) => d.pv > 0 && d.carril === carril);
+            if (!hayEnemigos) {
+              mostrarAviso('No hay enemigos en ese carril para la Lluvia de flechas.');
+              return;
+            }
+            actualizarPartida(
+              (next) => ejecutarLluviaFlechasGemelos(next, next.jugadores[0], uidAtq, carril),
+              { avanzar: true, sonido: 'ataque' }
+            );
+            setInspeccionUnidad(null);
+            setModo({ tipo: 'NINGUNO' });
           }}
           onIniciarCubrirUnidad={(uidProtector) => {
             reproducirSonido('seleccionar', prefs.sonidoActivo);
@@ -1925,11 +2055,23 @@ export default function App() {
           onClickResucitadora={() => {
             if (!resucitadoraSeleccionada) return;
             reproducirSonido('seleccionar', prefs.sonidoActivo);
-            setResucitarModal({ uid: resucitadoraSeleccionada.uid, elegidos: [] });
+            setModo({
+              tipo: 'HADA_SOPOR',
+              uidHada: resucitadoraSeleccionada.uid,
+              opcion: rival.soldados.some((s) => s.turnosDormido === 0)
+                ? 'dormir_enemigo'
+                : 'dormir_aliado',
+            });
           }}
           onClickResucitadoraUnidad={(uidResucitadora) => {
             reproducirSonido('seleccionar', prefs.sonidoActivo);
-            setResucitarModal({ uid: uidResucitadora, elegidos: [] });
+            setModo({
+              tipo: 'HADA_SOPOR',
+              uidHada: uidResucitadora,
+              opcion: rival.soldados.some((s) => s.turnosDormido === 0)
+                ? 'dormir_enemigo'
+                : 'dormir_aliado',
+            });
           }}
           onSeleccionarTributo={(indice) => {
             reproducirSonido('seleccionar', prefs.sonidoActivo);
@@ -1998,6 +2140,7 @@ export default function App() {
         )}
 
         {/* Barra inferior (extremo del jugador con Medallón de Talismán y botones de Joyas) */}
+        <div className="relative shrink-0">
         <PlayerInfoBar
           estado={estado}
           jugador={humano}
@@ -2040,6 +2183,108 @@ export default function App() {
             setInspeccionTalisman(nombre);
           }}
         />
+          {/* Detalles de unidad aliada superpuestos sobre el apartado de joyas propias (se puede cerrar) */}
+          {(() => {
+            const uidSel =
+              modo.tipo === 'ATACAR' || modo.tipo === 'DIVIDIR_GEMELOS'
+                ? modo.uidAtacante
+                : modo.tipo === 'CUBRIR'
+                  ? modo.uidProtector
+                  : null;
+            if (!uidSel) return null;
+            const sel = humano.soldados.find((s) => s.uid === uidSel);
+            if (!sel) return null;
+            const atqBase = sel.arquerosGemelos
+              ? REGLAS.ataqueArquerosGemelos
+              : CARTAS[sel.id].ataque ?? 0;
+            const bonoFase = bonoFaseDeLider(estado, humano);
+            const bonoAries =
+              humano.talismanActivo === 'Aries' && !humano.primerAtaqueAriesUsado
+                ? REGLAS.bonoAriesPrimerAtaque
+                : 0;
+            const atqSel = ataqueEfectivoDe(estado, humano, sel);
+            const pvMaxSel = pvMaxEfectivos(humano, sel);
+            const nombreSel =
+              sel.nombrePropio ??
+              (sel.arquerosGemelos
+                ? 'Arqueros gemelos'
+                : nombreCarta(sel.id, NATURALEZA_LIDER[humano.lider]));
+            const desgloseAtq: string[] = [`Base ${atqBase}`];
+            if (sel.bonusAtaque > 0) desgloseAtq.push(`+${sel.bonusAtaque}`);
+            if (bonoFase > 0) desgloseAtq.push(`+${bonoFase}F`);
+            if (bonoAries > 0) desgloseAtq.push(`+${bonoAries}A`);
+            const pvBase = sel.pvMaxBase || CARTAS[sel.id].pv || 1;
+            const bonoLeo = humano.talismanActivo === 'Leo' ? REGLAS.bonoLeoPvSoldado : 0;
+            const bonoCob =
+              sel.id === 'guardian' && sel.cubriendoUid ? REGLAS.bonoGuardianCubriendo : 0;
+            const totalProt =
+              sel.escudo + (sel.escudoPrestado ?? 0) + sel.mantoTrascender;
+            const estadoTexto = sel.cubriendoUid
+              ? 'Cubriendo'
+              : sel.prestandoEscudoUid
+                ? 'Prestando +3'
+                : sel.avanzado
+                  ? 'Avanzado'
+                  : sel.turnosDormido > 0
+                    ? 'Dormido'
+                    : 'Listo';
+            return (
+              <div className="eq-info-bar eq-ornate-frame absolute left-0 right-0 sm:left-auto sm:right-auto sm:inset-x-0 bottom-0 z-30 rounded-xl border border-[#e2c680]/75 bg-[#0b152b]/97 px-2.5 py-1.5 text-[#f8f5ec] shadow-[0_10px_28px_rgba(0,0,0,0.82)] flex flex-wrap items-center justify-between gap-2 eq-anim-enter">
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0 flex-1 text-[10.5px] sm:text-[11px] tabular-nums">
+                  <div className="flex items-center gap-1 min-w-0">
+                    <span className="font-display text-[12.5px] font-bold text-[#ffe8ad] truncate">
+                      {nombreSel}
+                    </span>
+                    <span className="text-[10px] font-bold text-[#93c5fd] shrink-0">
+                      ({nombreCarril(sel.carril)})
+                    </span>
+                  </div>
+                  <span className="rounded-md bg-[#2b150c]/90 border border-[#f59e0b]/45 px-1.5 py-0.5 font-extrabold text-[#ffcb6b]">
+                    ⚔ {atqSel}
+                    <span className="ml-1 font-medium text-[9px] text-[#fde68a]/80 hidden md:inline">
+                      {desgloseAtq.join(' ')}
+                    </span>
+                  </span>
+                  <span
+                    className={`rounded-md px-1.5 py-0.5 font-extrabold border ${
+                      sel.pv === 1
+                        ? 'bg-[#450a0a]/95 border-[#f87171] text-[#fecaca] eq-low-hp-blink'
+                        : 'bg-[#0d2a1f]/90 border-[#4ade80]/40 text-[#86efac]'
+                    }`}
+                  >
+                    ♥ {sel.pv}/{pvMaxSel}
+                    <span className="ml-1 font-medium text-[9px] opacity-80 hidden lg:inline">
+                      Base {pvBase}
+                      {bonoLeo > 0 ? ` +${bonoLeo}L` : ''}
+                      {bonoCob > 0 ? ` +${bonoCob}C` : ''}
+                    </span>
+                  </span>
+                  {(totalProt > 0 || sel.inmune || sel.trasciende) && (
+                    <span className="inline-flex flex-wrap items-center gap-1 rounded-md bg-[#0b2540]/90 border border-[#38bdf8]/45 px-1.5 py-0.5 text-[9.5px] font-bold">
+                      {sel.escudo > 0 && <span className="text-[#93c5fd]">Esc +{sel.escudo}</span>}
+                      {(sel.escudoPrestado ?? 0) > 0 && <span className="text-[#67e8f9]">Prest +{sel.escudoPrestado}</span>}
+                      {sel.mantoTrascender > 0 && <span className="text-[#e9d5ff]">Manto +{sel.mantoTrascender}</span>}
+                      {sel.trasciende && <span className="text-[#fde047]">★</span>}
+                      {sel.inmune && <span className="text-[#5eead4]">◎</span>}
+                    </span>
+                  )}
+                  <span className="text-[10px] text-[#cbd5e1] font-semibold">
+                    {estadoTexto}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setModo({ tipo: 'NINGUNO' })}
+                  aria-label="Cerrar detalles de unidad"
+                  title="Cerrar"
+                  className="inline-flex items-center justify-center w-6 h-6 rounded-lg border border-white/25 bg-white/10 hover:bg-white/22 text-[#fff8e8] shrink-0 cursor-pointer transition-colors"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            );
+          })()}
+        </div>
 
       </main>
 
@@ -2077,6 +2322,7 @@ export default function App() {
         }}
         onIniciarArrastreMano={(indiceMano, id) => setArrastreMano({ indiceMano, id })}
         onTerminarArrastreMano={() => setArrastreMano(null)}
+        onAvisoAccion={mostrarAviso}
       />
 
       {/* Menú flotante para Mazo restante y Descarte (sin ocupar espacio en mesa) */}
@@ -2398,18 +2644,35 @@ export default function App() {
         onResolverPptCielo={(signo: SignoPpt) => {
           actualizarPartida((next) => {
             resolverPptBatallaCielo(next, signo);
-          }, { sonido: 'talisman' });
+          }, { sonido: 'ppt_golpe' });
         }}
+        sonidoActivo={prefs.sonidoActivo}
+        reducirAnimaciones={prefs.reducirAnimaciones}
         onCartaCielo={(id) => {
           actualizarPartida(
-            (next) => usarCartaEnBatallaCielo(next, next.jugadores[0], id),
+            (next) => {
+              const j = next.jugadores[0];
+              const idx = j.mano.indexOf(id);
+              if (idx < 0) return false;
+              j.mano.splice(idx, 1);
+              return true;
+            },
             { sonido: 'escudo' }
           );
         }}
         onGolpeCielo={(objetivo) => {
           actualizarPartida(
             (next) => golpearEnCielo(next, next.jugadores[0], objetivo),
-            { sonido: 'ataque' }
+            { sonido: 'choque_astral' }
+          );
+        }}
+        onFinalizarBatallaAstral={(resultado) => {
+          actualizarPartida(
+            (next) => {
+              const res = finalizarBatallaAstralRealTime(next, resultado);
+              return Boolean(res);
+            },
+            { sonido: 'explosion_astro' }
           );
         }}
         onToggleResucitar={(id) => {
@@ -2443,6 +2706,18 @@ export default function App() {
       />
 
       <RulesModal abierto={reglasAbiertas} onCerrar={() => setReglasAbiertas(false)} />
+
+      {/* Aviso flotante que se desvanece explicando por qué no se puede realizar una acción */}
+      {avisoAccion && (
+        <div
+          key={avisoAccion.uid}
+          role="status"
+          aria-live="polite"
+          className="eq-toast-fade fixed top-16 left-1/2 z-[70] pointer-events-none max-w-[min(460px,calc(100vw-28px))] rounded-xl border border-[#f87171]/80 bg-[#2a0f18]/96 px-4 py-2 text-center text-[12.5px] font-bold text-[#ffe4e6] shadow-[0_12px_30px_rgba(0,0,0,0.72)]"
+        >
+          {avisoAccion.texto}
+        </div>
+      )}
 
       {/* Modal del Registro de batalla accesible directamente desde la barra superior */}
       {registroAbierto && (
@@ -2779,9 +3054,6 @@ export default function App() {
           </div>
         );
       })()}
-
-      {/* Destello rápido y compacto de ataque solo cuando hay combate */}
-      <ActionSpotlight evento={spotlight} />
 
       {/* Reloj astronómico transitorio al avanzar las 4 horas de cada ronda (12 -> 4 -> 8 -> 12) */}
       <ClockTransition reloj={relojVisual} />
